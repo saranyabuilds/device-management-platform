@@ -12,4 +12,10 @@ public record DeviceResponse(
     String customerId,
     String location,
     String status,
-    LocalDateTime createdAt) {}
+    String registrationStatus,
+    String onboardingStatus,
+    DeviceCertificateMetadata certificate,
+    LocalDateTime lastSeenAt,
+    String connectivityStatus,
+    LocalDateTime createdAt,
+    LocalDateTime updatedAt) {}
