@@ -18,12 +18,16 @@ import { FileInterceptor } from '@nestjs/platform-express';
 import { FirmwareService } from '../services/firmware.service';
 import { FirmwareMetadata, FirmwareDownloadUrl } from '@device-management-platform/firmware-domain';
 import { Request } from 'express';
+import { CryptoService } from '../services/crypto.service';
 
 @Controller('api/v1/firmware')
 export class FirmwareController {
   private readonly logger = new Logger(FirmwareController.name);
 
-  constructor(private firmwareService: FirmwareService) {}
+  constructor(
+    private firmwareService: FirmwareService,
+    private cryptoService: CryptoService,
+  ) {}
 
   /**
    * POST /api/v1/firmware/upload
@@ -49,7 +53,9 @@ export class FirmwareController {
     }
 
     const actor = this.getActor(req);
-    this.logger.log(`Firmware upload initiated: modelId=${modelId}, version=${version}, actor=${actor}`);
+    this.logger.log(
+      `Firmware upload initiated: modelId=${modelId}, version=${version}, actor=${actor}`,
+    );
 
     return this.firmwareService.uploadFirmware(
       {
@@ -93,7 +99,10 @@ export class FirmwareController {
    * Approve firmware for release
    */
   @Patch(':id/approve')
-  async approveFirmware(@Param('id') firmwareId: string, @Req() req: Request): Promise<FirmwareMetadata> {
+  async approveFirmware(
+    @Param('id') firmwareId: string,
+    @Req() req: Request,
+  ): Promise<FirmwareMetadata> {
     const actor = this.getActor(req);
     this.logger.log(`Firmware approval initiated: ${firmwareId}, actor=${actor}`);
     return this.firmwareService.approveFirmware(firmwareId, actor);
@@ -104,7 +113,10 @@ export class FirmwareController {
    * Generate presigned download URL for firmware
    */
   @Get(':id/download-url')
-  async getDownloadUrl(@Param('id') firmwareId: string, @Req() req: Request): Promise<FirmwareDownloadUrl> {
+  async getDownloadUrl(
+    @Param('id') firmwareId: string,
+    @Req() req: Request,
+  ): Promise<FirmwareDownloadUrl> {
     const actor = this.getActor(req);
     return this.firmwareService.getDownloadUrl(firmwareId, actor);
   }
@@ -138,6 +150,33 @@ export class FirmwareController {
   @Get(':id/audit-logs')
   async getAuditLogs(@Param('id') firmwareId: string) {
     return this.firmwareService.getAuditLogs(firmwareId);
+  }
+
+  /**
+   * GET /api/v1/firmware/catalog
+   * Get firmware catalog
+   */
+  @Get('catalog')
+  async getCatalog(): Promise<FirmwareMetadata[]> {
+    return this.firmwareService.getCatalog();
+  }
+
+  /**
+   * GET /api/v1/firmware/signing-key
+   * Get current signing key info
+   */
+  @Get('signing-key')
+  getSigningKey() {
+    return this.cryptoService.getSigningKeyInfo();
+  }
+
+  /**
+   * POST /api/v1/firmware/signing-key/rotate
+   * Rotate signing key
+   */
+  @Post('signing-key/rotate')
+  rotateSigningKey(@Req() req: Request) {
+    return this.cryptoService.rotateSigningKey(this.getActor(req));
   }
 
   /**

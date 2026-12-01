@@ -20,9 +20,13 @@ export interface SimulatedMessage {
 }
 
 export function createVirtualDevices(config: SimulatorConfig): VirtualDevice[] {
-  const serialNumbers = config.serials.length > 0
-    ? config.serials
-    : Array.from({ length: config.count }, (_, index) => `${config.serialPrefix}-${String(index + 1).padStart(6, '0')}`);
+  const serialNumbers =
+    config.serials.length > 0
+      ? config.serials
+      : Array.from(
+          { length: config.count },
+          (_, index) => `${config.serialPrefix}-${String(index + 1).padStart(6, '0')}`,
+        );
 
   return serialNumbers.map((serialNumber) => {
     return {
@@ -37,10 +41,14 @@ export function createVirtualDevices(config: SimulatorConfig): VirtualDevice[] {
 
 export function expandTemplate(template: string, device: VirtualDevice): string {
   return template
-    .split('{serialNumber}').join(device.serialNumber)
-    .split('{deviceId}').join(device.deviceId)
-    .split('{tenantId}').join(device.tenantId)
-    .split('{model}').join(device.model);
+    .split('{serialNumber}')
+    .join(device.serialNumber)
+    .split('{deviceId}')
+    .join(device.deviceId)
+    .split('{tenantId}')
+    .join(device.tenantId)
+    .split('{model}')
+    .join(device.model);
 }
 
 export function credentialFromTemplate(template: string, device: VirtualDevice): string {
@@ -101,10 +109,14 @@ function heartbeatMessages(config: SimulatorConfig, device: VirtualDevice): Simu
 function telemetryMessages(config: SimulatorConfig, device: VirtualDevice): SimulatedMessage[] {
   const messages: SimulatedMessage[] = [];
   const multiplier = config.failureMode === 'telemetry-burst' ? 10 : 1;
-  const count = Math.max(1, Math.floor(config.durationMs / config.telemetryIntervalMs)) * multiplier;
+  const count =
+    Math.max(1, Math.floor(config.durationMs / config.telemetryIntervalMs)) * multiplier;
 
   for (let index = 0; index < count; index += 1) {
-    const timestamp = new Date(config.startedAt.getTime() + index * Math.max(1, Math.floor(config.telemetryIntervalMs / multiplier)));
+    const timestamp = new Date(
+      config.startedAt.getTime() +
+        index * Math.max(1, Math.floor(config.telemetryIntervalMs / multiplier)),
+    );
     messages.push({
       device,
       kind: 'telemetry',
@@ -128,9 +140,10 @@ function telemetryMessages(config: SimulatorConfig, device: VirtualDevice): Simu
 
 function updateMessages(config: SimulatorConfig, device: VirtualDevice): SimulatedMessage[] {
   const base = config.startedAt.getTime() + Math.floor(config.durationMs / 2);
-  const statuses = config.failureMode === 'update-failure'
-    ? ['UPDATE_STARTED', 'UPDATE_PROGRESS', 'UPDATE_FAILED']
-    : ['UPDATE_STARTED', 'UPDATE_PROGRESS', 'UPDATE_COMPLETED'];
+  const statuses =
+    config.failureMode === 'update-failure'
+      ? ['UPDATE_STARTED', 'UPDATE_PROGRESS', 'UPDATE_FAILED']
+      : ['UPDATE_STARTED', 'UPDATE_PROGRESS', 'UPDATE_COMPLETED'];
 
   return statuses.map((status, index) => {
     const timestamp = new Date(base + index * 1000);
@@ -145,6 +158,12 @@ function updateMessages(config: SimulatorConfig, device: VirtualDevice): Simulat
         status,
         progressPercent: status === 'UPDATE_STARTED' ? 0 : status === 'UPDATE_PROGRESS' ? 50 : 100,
         failureReason: status === 'UPDATE_FAILED' ? 'simulated update failure' : undefined,
+        acknowledgementStatus:
+          status === 'UPDATE_COMPLETED'
+            ? 'SUCCESS'
+            : status === 'UPDATE_FAILED'
+              ? 'FAILED'
+              : 'IN_PROGRESS',
       },
       timestamp,
       failureMode: config.failureMode,

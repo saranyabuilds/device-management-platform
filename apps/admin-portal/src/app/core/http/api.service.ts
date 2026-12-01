@@ -60,4 +60,32 @@ export class ApiService {
 
     return httpParams;
   }
+
+  getFirmwareCatalog<TResponse>(): Observable<TResponse> {
+    return this.get<TResponse>('firmware/catalog');
+  }
+
+  uploadFirmware<TResponse>(formData: FormData): Observable<TResponse> {
+    return this.http.post<TResponse>(`${this.baseUrl}/firmware/upload`, formData);
+  }
+
+  approveFirmware<TResponse>(firmwareId: string): Observable<TResponse> {
+    return this.patch<unknown, TResponse>(`firmware/${firmwareId}/approve`, {});
+  }
+
+  verifyFirmware<TResponse>(firmwareId: string): Observable<TResponse> {
+    return this.get<TResponse>(`firmware/${firmwareId}/verify`);
+  }
+
+  getFirmwareDownloadUrl(firmwareId: string): Observable<{ url: string }> {
+    return this.get<{ url: string }>(`firmware/${firmwareId}/download-url`);
+  }
+
+  getSigningKeyInfo<TResponse>(): Observable<TResponse> {
+    return this.get<TResponse>('firmware/signing-key');
+  }
+
+  rotateSigningKey<TResponse>(): Observable<TResponse> {
+    return this.post<unknown, TResponse>('firmware/signing-key/rotate', {});
+  }
 }

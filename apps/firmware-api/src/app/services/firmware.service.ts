@@ -1,8 +1,22 @@
-import { Injectable, BadRequestException, ConflictException, Logger, NotFoundException } from '@nestjs/common';
-import { FirmwareMetadata, FirmwareUploadRequest, FirmwareDownloadUrl, SemanticVersion, AuditLogEntry } from '@device-management-platform/firmware-domain';
+import {
+  Injectable,
+  BadRequestException,
+  ConflictException,
+  Logger,
+  NotFoundException,
+  OnModuleInit,
+} from '@nestjs/common';
+import {
+  FirmwareMetadata,
+  FirmwareUploadRequest,
+  FirmwareDownloadUrl,
+  SemanticVersion,
+  AuditLogEntry,
+} from '@device-management-platform/firmware-domain';
 import { S3Service } from './s3.service';
 import { CryptoService } from './crypto.service';
-import { v4 as uuidv4 } from 'uuid';
+import { randomUUID } from 'crypto';
+import { FirmwareRepositoryService } from './firmware.repository';
 
 interface FirmwareRepository {
   [key: string]: FirmwareMetadata;
@@ -20,7 +34,7 @@ interface AuditRepository {
  * - Audit logging
  */
 @Injectable()
-export class FirmwareService {
+export class FirmwareService implements OnModuleInit {
   private readonly logger = new Logger(FirmwareService.name);
   private firmwareRepository: FirmwareRepository = {};
   private auditRepository: AuditRepository = {};
@@ -28,7 +42,24 @@ export class FirmwareService {
   constructor(
     private s3Service: S3Service,
     private cryptoService: CryptoService,
+    private firmwareRepositoryService: FirmwareRepositoryService,
   ) {}
+
+  async onModuleInit(): Promise<void> {
+    await this.firmwareRepositoryService.initialize();
+    await this.loadFirmwareMetadata();
+  }
+
+  /**
+   * Load firmware metadata from the persistent repository
+   */
+  private async loadFirmwareMetadata() {
+    const firmwares = await this.firmwareRepositoryService.findAll();
+    firmwares.forEach((firmware) => {
+      this.firmwareRepository[firmware.id] = firmware;
+    });
+    this.logger.log(`Loaded ${firmwares.length} firmware records from the repository`);
+  }
 
   /**
    * Upload firmware with validation and signing
@@ -47,7 +78,9 @@ export class FirmwareService {
       (fw) => fw.modelId === request.modelId && fw.version === request.version,
     );
     if (existingVersion) {
-      throw new ConflictException(`Firmware version ${request.version} already exists for model ${request.modelId}`);
+      throw new ConflictException(
+        `Firmware version ${request.version} already exists for model ${request.modelId}`,
+      );
     }
 
     const fileBuffer = request.file.buffer;
@@ -59,14 +92,14 @@ export class FirmwareService {
     const { signature: signatureBase64 } = this.cryptoService.signFirmware(fileBuffer);
 
     // Generate S3 key with versioning
-    const s3Key = `${request.modelId}/${request.version}/${uuidv4()}-${request.file.originalname}`;
+    const s3Key = `${request.modelId}/${request.version}/${randomUUID()}-${request.file.originalname}`;
 
     // Upload to S3
     await this.s3Service.uploadFirmware(s3Key, fileBuffer, request.file.mimetype);
 
     // Create firmware metadata
     const firmware: FirmwareMetadata = {
-      id: uuidv4(),
+      id: randomUUID(),
       modelId: request.modelId,
       version: request.version,
       releaseDate: new Date(),
@@ -86,6 +119,7 @@ export class FirmwareService {
 
     // Store in repository
     this.firmwareRepository[firmware.id] = firmware;
+    await this.firmwareRepositoryService.create(firmware);
 
     // Audit log
     await this.logAudit({
@@ -117,6 +151,8 @@ export class FirmwareService {
     firmware.approvedBy = approver;
     firmware.approvedAt = new Date();
     firmware.updatedAt = new Date();
+
+    await this.firmwareRepositoryService.update(firmwareId, firmware);
 
     await this.logAudit({
       firmwareId,
@@ -211,6 +247,7 @@ export class FirmwareService {
 
     // Delete from repository
     delete this.firmwareRepository[firmwareId];
+    await this.firmwareRepositoryService.delete(firmwareId);
 
     // Audit log
     await this.logAudit({
@@ -255,19 +292,35 @@ export class FirmwareService {
    */
   private async logAudit(entry: Omit<AuditLogEntry, 'id' | 'timestamp'>): Promise<void> {
     const auditEntry: AuditLogEntry = {
-      id: uuidv4(),
+      id: randomUUID(),
       timestamp: new Date(),
       ...entry,
     };
     this.auditRepository[auditEntry.id] = auditEntry;
+    await this.firmwareRepositoryService.addAudit(auditEntry);
   }
 
   /**
    * Get audit logs for firmware
    */
   async getAuditLogs(firmwareId: string): Promise<AuditLogEntry[]> {
+    if (this.firmwareRepositoryService.isEnabled()) {
+      return this.firmwareRepositoryService.getAuditLogs(firmwareId);
+    }
     return Object.values(this.auditRepository)
       .filter((log) => log.firmwareId === firmwareId)
       .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+  }
+
+  /**
+   * Get catalog of firmwares
+   */
+  async getCatalog(): Promise<FirmwareMetadata[]> {
+    if (this.firmwareRepositoryService.isEnabled()) {
+      return this.firmwareRepositoryService.findAll();
+    }
+    return Object.values(this.firmwareRepository).sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+    );
   }
 }

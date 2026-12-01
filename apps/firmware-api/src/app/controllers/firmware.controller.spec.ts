@@ -1,7 +1,9 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { FirmwareController } from './firmware.controller';
 import { FirmwareService } from '../services/firmware.service';
+import { CryptoService } from '../services/crypto.service';
 import { BadRequestException } from '@nestjs/common';
+import { Readable } from 'stream';
 
 type MockFile = {
   fieldname: string;
@@ -13,6 +15,7 @@ type MockFile = {
   destination: string;
   filename: string;
   path: string;
+  stream: Readable;
 };
 
 describe('FirmwareController', () => {
@@ -35,6 +38,16 @@ describe('FirmwareController', () => {
             verifyFirmware: jest.fn(),
             deleteFirmware: jest.fn(),
             getAuditLogs: jest.fn(),
+          },
+        },
+        {
+          provide: CryptoService,
+          useValue: {
+            getSigningKeyInfo: jest.fn(() => ({ publicKeyId: 'test-key', algorithm: 'RSA-2048' })),
+            rotateSigningKey: jest.fn(() => ({
+              publicKeyId: 'rotated-key',
+              publicKey: 'PUBLIC_KEY',
+            })),
           },
         },
       ],
@@ -68,13 +81,14 @@ describe('FirmwareController', () => {
         destination: '',
         filename: '',
         path: '',
+        stream: Readable.from([Buffer.from('test')]),
       };
 
       const mockRequest = { user: { username: 'test-user' } } as any;
 
-      await expect(
-        controller.uploadFirmware(file, '', '1.0.0', mockRequest),
-      ).rejects.toThrow(BadRequestException);
+      await expect(controller.uploadFirmware(file, '', '1.0.0', mockRequest)).rejects.toThrow(
+        BadRequestException,
+      );
     });
 
     it('should reject request without version', async () => {
@@ -88,13 +102,14 @@ describe('FirmwareController', () => {
         destination: '',
         filename: '',
         path: '',
+        stream: Readable.from([Buffer.from('test')]),
       };
 
       const mockRequest = { user: { username: 'test-user' } } as any;
 
-      await expect(
-        controller.uploadFirmware(file, 'model-123', '', mockRequest),
-      ).rejects.toThrow(BadRequestException);
+      await expect(controller.uploadFirmware(file, 'model-123', '', mockRequest)).rejects.toThrow(
+        BadRequestException,
+      );
     });
 
     it('should successfully upload firmware', async () => {
@@ -108,6 +123,7 @@ describe('FirmwareController', () => {
         destination: '',
         filename: '',
         path: '',
+        stream: Readable.from([Buffer.from('test')]),
       };
 
       const mockRequest = { user: { username: 'test-user' } } as any;

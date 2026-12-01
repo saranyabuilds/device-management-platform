@@ -1,5 +1,10 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand } from '@aws-sdk/client-s3';
+import {
+  S3Client,
+  PutObjectCommand,
+  GetObjectCommand,
+  DeleteObjectCommand,
+} from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { Readable } from 'stream';
 
@@ -14,7 +19,10 @@ export class S3Service {
   constructor() {
     this.region = process.env.AWS_REGION || 'us-east-1';
     this.bucket = process.env.FIRMWARE_S3_BUCKET || 'firmware-artifacts';
-    this.presignedUrlExpirationSeconds = parseInt(process.env.PRESIGNED_URL_EXPIRATION_SECONDS || '3600', 10);
+    this.presignedUrlExpirationSeconds = parseInt(
+      process.env.PRESIGNED_URL_EXPIRATION_SECONDS || '3600',
+      10,
+    );
 
     this.s3Client = new S3Client({
       region: this.region,
@@ -53,11 +61,12 @@ export class S3Service {
       const response = await this.s3Client.send(command);
       const chunks: Buffer[] = [];
 
-      if (response.Body instanceof Readable) {
+      const body = response.Body as unknown as Readable;
+      if (body && typeof (body as Readable).on === 'function') {
         return new Promise((resolve, reject) => {
-          response.Body.on('data', (chunk) => chunks.push(chunk));
-          response.Body.on('end', () => resolve(Buffer.concat(chunks)));
-          response.Body.on('error', reject);
+          body.on('data', (chunk: Buffer | Uint8Array) => chunks.push(Buffer.from(chunk)));
+          body.on('end', () => resolve(Buffer.concat(chunks)));
+          body.on('error', reject);
         });
       }
       throw new Error('Unexpected S3 response format');
