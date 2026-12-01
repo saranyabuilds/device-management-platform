@@ -33,25 +33,12 @@ export const CampaignDeviceStatus = {
 
 export type CampaignDeviceStatus = (typeof CampaignDeviceStatus)[keyof typeof CampaignDeviceStatus];
 
-export type CampaignTargetOperator =
-  | '='
-  | '<'
-  | '>'
-  | '<='
-  | '>='
-  | 'contains'
-  | 'in';
+export type CampaignTargetOperator = '=' | '<' | '>' | '<=' | '>=' | 'contains' | 'in';
 
 export type CampaignRetryBackoffStrategy = 'linear' | 'exponential';
 
 export interface CampaignTargetRule {
-  ruleType:
-    | 'model'
-    | 'version'
-    | 'location'
-    | 'group'
-    | 'last_reported'
-    | 'tags';
+  ruleType: 'model' | 'version' | 'location' | 'group' | 'last_reported' | 'tags';
   operator: CampaignTargetOperator;
   value: string;
   logicalOperator?: 'AND' | 'OR';
@@ -101,7 +88,10 @@ export interface CampaignAuditEntry {
     | 'CANCELLED'
     | 'UPDATED'
     | 'DEVICE_EXCLUDED'
-    | 'DEVICE_RETRIED';
+    | 'DEVICE_RETRIED'
+    | 'ROLLBACK_STARTED'
+    | 'ROLLBACK_COMPLETED'
+    | 'ROLLBACK_FAILED';
   actor: string;
   timestamp: Date;
   details: Record<string, unknown>;

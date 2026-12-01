@@ -13,11 +13,17 @@ interface CampaignDetail {
   scheduleAt?: string;
   targetModelIds: string[];
   targetRules: Array<{ ruleType: string; operator: string; value: string }>;
-  stages: Array<{ stageNumber: number; stageName: string; devicePercentage: number; pauseCondition: string }>;
+  stages: Array<{
+    stageNumber: number;
+    stageName: string;
+    devicePercentage: number;
+    pauseCondition: string;
+  }>;
+  rollbackStats?: { pending: number; success: number; failed: number };
 }
 
 @Component({
-  imports: [AsyncPipe, DatePipe, MaterialModule, RouterLink],
+  imports: [NgIf, NgForOf, DatePipe, MaterialModule, RouterLink],
   selector: 'app-ota-update-detail-page',
   template: `
     <section class="page-header">
@@ -42,15 +48,25 @@ interface CampaignDetail {
     <section class="surface-panel" *ngIf="!loading && campaign">
       <div class="campaign-grid">
         <div>
-          <h2>{{ campaign.name }}</h2>
-          <p>{{ campaign.description || 'No description provided.' }}</p>
+          <h2>{{ campaign?.name }}</h2>
+          <p>{{ campaign?.description || 'No description provided.' }}</p>
         </div>
         <div class="campaign-actions">
-          <button mat-flat-button color="primary" (click)="pause()" [disabled]="campaign.status !== 'ACTIVE'">
+          <button
+            mat-flat-button
+            color="primary"
+            (click)="pause()"
+            [disabled]="campaign?.status !== 'ACTIVE'"
+          >
             <mat-icon>pause</mat-icon>
             Pause
           </button>
-          <button mat-flat-button color="primary" (click)="resume()" [disabled]="campaign.status !== 'PAUSED'">
+          <button
+            mat-flat-button
+            color="primary"
+            (click)="resume()"
+            [disabled]="campaign?.status !== 'PAUSED'"
+          >
             <mat-icon>play_arrow</mat-icon>
             Resume
           </button>
@@ -58,13 +74,38 @@ interface CampaignDetail {
             <mat-icon>refresh</mat-icon>
             Retry failed devices
           </button>
+          <button mat-flat-button color="warn" (click)="rollback()">
+            <mat-icon>undo</mat-icon>
+            Rollback failed devices
+          </button>
+          <button
+            mat-flat-button
+            color="primary"
+            (click)="approve()"
+            [disabled]="campaign?.status !== 'PENDING_APPROVAL'"
+          >
+            <mat-icon>verified</mat-icon>
+            Approve
+          </button>
+          <button
+            mat-flat-button
+            color="warn"
+            (click)="cancel()"
+            [disabled]="campaign?.status === 'COMPLETED' || campaign?.status === 'CANCELLED'"
+          >
+            <mat-icon>cancel</mat-icon>
+            Cancel
+          </button>
         </div>
       </div>
 
       <div class="campaign-summary">
-        <div><strong>Status:</strong> {{ campaign.status }}</div>
-        <div><strong>Firmware:</strong> {{ campaign.firmwareId }}</div>
-        <div><strong>Scheduled:</strong> {{ campaign.scheduleAt || 'Immediate' }}</div>
+        <div><strong>Status:</strong> {{ campaign?.status }}</div>
+        <div><strong>Firmware:</strong> {{ campaign?.firmwareId }}</div>
+        <div><strong>Scheduled:</strong> {{ campaign?.scheduleAt || 'Immediate' }}</div>
+        <div><strong>Rollback pending:</strong> {{ campaign?.rollbackStats?.pending || 0 }}</div>
+        <div><strong>Rollback success:</strong> {{ campaign?.rollbackStats?.success || 0 }}</div>
+        <div><strong>Rollback failed:</strong> {{ campaign?.rollbackStats?.failed || 0 }}</div>
       </div>
 
       <section>
@@ -78,7 +119,7 @@ interface CampaignDetail {
             </tr>
           </thead>
           <tbody>
-            <tr *ngFor="let rule of campaign.targetRules">
+            <tr *ngFor="let rule of campaign?.targetRules || []">
               <td>{{ rule.ruleType }}</td>
               <td>{{ rule.operator }}</td>
               <td>{{ rule.value }}</td>
@@ -99,7 +140,7 @@ interface CampaignDetail {
             </tr>
           </thead>
           <tbody>
-            <tr *ngFor="let stage of campaign.stages">
+            <tr *ngFor="let stage of campaign?.stages || []">
               <td>{{ stage.stageNumber }}</td>
               <td>{{ stage.stageName }}</td>
               <td>{{ stage.devicePercentage }}%</td>
@@ -107,6 +148,13 @@ interface CampaignDetail {
             </tr>
           </tbody>
         </table>
+      </section>
+
+      <section *ngIf="campaign.rollbackStats">
+        <h3>Rollback policy summary</h3>
+        <div><strong>Pending:</strong> {{ campaign.rollbackStats.pending }}</div>
+        <div><strong>Success:</strong> {{ campaign.rollbackStats.success }}</div>
+        <div><strong>Failed:</strong> {{ campaign.rollbackStats.failed }}</div>
       </section>
     </section>
   `,
@@ -207,12 +255,15 @@ export class OtaUpdateDetailPageComponent implements OnInit {
   retry(): void {
     if (!this.campaign) return;
     this.api
-      .post<{
-        deviceIds: string[];
-        resetRetryCounter?: boolean;
-        batchSize?: number;
-        delaySeconds?: number;
-      }, { campaignId: string; retriedDeviceIds: string[] }>(`campaigns/${this.campaign.id}/retry`, {
+      .post<
+        {
+          deviceIds: string[];
+          resetRetryCounter?: boolean;
+          batchSize?: number;
+          delaySeconds?: number;
+        },
+        { campaignId: string; retriedDeviceIds: string[] }
+      >(`campaigns/${this.campaign.id}/retry`, {
         deviceIds: [],
       })
       .subscribe({
@@ -220,5 +271,33 @@ export class OtaUpdateDetailPageComponent implements OnInit {
           window.alert('Retry requested for failed devices.');
         },
       });
+  }
+
+  rollback(): void {
+    if (!this.campaign) return;
+    this.api
+      .post<
+        { deviceIds: string[] },
+        { campaignId: string; rolledBackDeviceIds: string[] }
+      >(`campaigns/${this.campaign.id}/rollback`, { deviceIds: [] })
+      .subscribe({
+        next: (result) => {
+          window.alert(`Rollback requested for ${result.rolledBackDeviceIds.length} device(s).`);
+        },
+      });
+  }
+
+  approve(): void {
+    if (!this.campaign) return;
+    this.api.post<unknown, CampaignDetail>(`campaigns/${this.campaign.id}/approve`, {}).subscribe({
+      next: (campaign) => (this.campaign = campaign),
+    });
+  }
+
+  cancel(): void {
+    if (!this.campaign) return;
+    this.api.post<unknown, CampaignDetail>(`campaigns/${this.campaign.id}/cancel`, {}).subscribe({
+      next: (campaign) => (this.campaign = campaign),
+    });
   }
 }

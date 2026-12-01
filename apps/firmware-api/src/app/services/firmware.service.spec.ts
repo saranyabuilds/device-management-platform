@@ -3,6 +3,7 @@ import { FirmwareService } from './firmware.service';
 import { S3Service } from './s3.service';
 import { CryptoService } from './crypto.service';
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
+import { FirmwareRepositoryService } from './firmware.repository';
 
 type MockFile = {
   fieldname: string;
@@ -42,6 +43,19 @@ describe('FirmwareService', () => {
             signFirmware: jest.fn(() => ({ signature: 'test-signature', algorithm: 'RSA-2048' })),
             verifyFirmware: jest.fn(() => true),
             getPublicKeyId: jest.fn(() => 'test-key-id'),
+          },
+        },
+        {
+          provide: FirmwareRepositoryService,
+          useValue: {
+            initialize: jest.fn(),
+            findAll: jest.fn().mockResolvedValue([]),
+            create: jest.fn(),
+            update: jest.fn(),
+            delete: jest.fn(),
+            addAudit: jest.fn(),
+            getAuditLogs: jest.fn().mockResolvedValue([]),
+            isEnabled: jest.fn(() => false),
           },
         },
       ],

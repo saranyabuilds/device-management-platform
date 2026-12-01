@@ -1,13 +1,10 @@
+import { Body, Controller, Delete, Get, Param, Post, Put } from '@nestjs/common';
 import {
-  Body,
-  Controller,
-  Delete,
-  Get,
-  Param,
-  Post,
-  Put,
-} from '@nestjs/common';
-import { CreateCampaignRequest, RetryDevicesRequest, UpdateCampaignRequest } from '@device-management-platform/firmware-domain';
+  CampaignDeviceStatus,
+  CreateCampaignRequest,
+  RetryDevicesRequest,
+  UpdateCampaignRequest,
+} from '@device-management-platform/firmware-domain';
 import { CampaignService } from '../services/campaign.service';
 
 @Controller('campaigns')
@@ -59,6 +56,17 @@ export class CampaignController {
     return this.campaignService.retryFailedDevices(id, request);
   }
 
+  @Post(':id/rollback')
+  async rollback(@Param('id') id: string, @Body() body: { deviceIds?: string[] }) {
+    return this.campaignService.rollbackFailedDevices(id, body.deviceIds);
+  }
+
+  @Get(':id/audit')
+  async getAudit(@Param('id') id: string) {
+    const campaign = await this.campaignService.getCampaign(id);
+    return campaign?.auditEntries ?? [];
+  }
+
   @Get(':id/report')
   async getReport(@Param('id') id: string) {
     return this.campaignService.getCampaignReport(id);
@@ -68,8 +76,9 @@ export class CampaignController {
   async acknowledgeDevice(
     @Param('id') id: string,
     @Param('deviceId') deviceId: string,
-    @Body() acknowledgment: {
-      status: string;
+    @Body()
+    acknowledgment: {
+      status: CampaignDeviceStatus;
       currentStageId?: string;
       downloadedAt?: string;
       installedAt?: string;
@@ -78,5 +87,15 @@ export class CampaignController {
   ) {
     await this.campaignService.handleDeviceAcknowledgment(id, deviceId, acknowledgment);
     return { success: true };
+  }
+
+  @Post(':id/approve')
+  async approve(@Param('id') id: string) {
+    return this.campaignService.approveCampaign(id);
+  }
+
+  @Post(':id/cancel')
+  async cancel(@Param('id') id: string, @Body() body: { reason?: string }) {
+    return this.campaignService.cancelCampaign(id, 'system', body.reason);
   }
 }

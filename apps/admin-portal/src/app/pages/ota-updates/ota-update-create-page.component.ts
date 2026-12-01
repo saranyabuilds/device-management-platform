@@ -47,7 +47,12 @@ interface Stage {
 
           <mat-form-field appearance="outline">
             <mat-label>Scheduled start (UTC)</mat-label>
-            <input matInput name="scheduleAt" [(ngModel)]="campaign.scheduleAt" placeholder="2026-06-30T12:00:00Z" />
+            <input
+              matInput
+              name="scheduleAt"
+              [(ngModel)]="campaign.scheduleAt"
+              placeholder="2026-06-30T12:00:00Z"
+            />
           </mat-form-field>
         </div>
 
@@ -69,7 +74,13 @@ interface Stage {
               <input matInput name="value" [(ngModel)]="newRule.value" required />
             </mat-form-field>
             <div class="button-row">
-              <button mat-flat-button color="primary" type="button" (click)="addRule()" [disabled]="!newRule.value">
+              <button
+                mat-flat-button
+                color="primary"
+                type="button"
+                (click)="addRule()"
+                [disabled]="!newRule.value"
+              >
                 Add rule
               </button>
             </div>
@@ -122,10 +133,21 @@ interface Stage {
             </mat-form-field>
             <mat-form-field appearance="outline">
               <mat-label>Pause condition</mat-label>
-              <input matInput name="pauseCondition" [(ngModel)]="newStage.pauseCondition" required />
+              <input
+                matInput
+                name="pauseCondition"
+                [(ngModel)]="newStage.pauseCondition"
+                required
+              />
             </mat-form-field>
             <div class="button-row">
-              <button mat-flat-button color="primary" type="button" (click)="addStage()" [disabled]="!newStage.stageName">
+              <button
+                mat-flat-button
+                color="primary"
+                type="button"
+                (click)="addStage()"
+                [disabled]="!newStage.stageName"
+              >
                 Add stage
               </button>
             </div>
@@ -164,7 +186,10 @@ interface Stage {
           <div class="form-grid">
             <mat-form-field appearance="outline">
               <mat-label>Enable auto retry</mat-label>
-              <mat-checkbox name="enableAutoRetry" [(ngModel)]="campaign.enableAutoRetry"></mat-checkbox>
+              <mat-checkbox
+                name="enableAutoRetry"
+                [(ngModel)]="campaign.enableAutoRetry"
+              ></mat-checkbox>
             </mat-form-field>
             <mat-form-field appearance="outline">
               <mat-label>Retry attempts</mat-label>
@@ -179,13 +204,49 @@ interface Stage {
             </mat-form-field>
             <mat-form-field appearance="outline">
               <mat-label>Retry delay seconds</mat-label>
-              <input matInput type="number" name="retryDelaySeconds" [(ngModel)]="campaign.retryDelaySeconds" min="60" />
+              <input
+                matInput
+                type="number"
+                name="retryDelaySeconds"
+                [(ngModel)]="campaign.retryDelaySeconds"
+                min="60"
+              />
             </mat-form-field>
           </div>
         </section>
 
+        <section class="section-block">
+          <h3>Rollback settings</h3>
+          <div class="form-grid">
+            <mat-form-field appearance="outline">
+              <mat-label>Pause at failure rate (%)</mat-label>
+              <input
+                matInput
+                type="number"
+                name="pauseOnErrorRate"
+                [(ngModel)]="campaign.pauseOnErrorRate"
+                min="1"
+                max="100"
+              />
+            </mat-form-field>
+            <mat-checkbox name="autoRollback" [(ngModel)]="campaign.autoRollback"
+              >Automatically rollback after threshold</mat-checkbox
+            >
+          </div>
+        </section>
+
         <div class="action-row">
-          <button mat-flat-button color="primary" type="submit" [disabled]="campaignForm.invalid || submitting || !campaign.targetRules.length || !campaign.stages.length">
+          <button
+            mat-flat-button
+            color="primary"
+            type="submit"
+            [disabled]="
+              campaignForm.invalid ||
+              submitting ||
+              !campaign.targetRules.length ||
+              !campaign.stages.length
+            "
+          >
             {{ submitting ? 'Creating...' : 'Create campaign' }}
           </button>
           <button mat-button type="button" (click)="cancel()">Cancel</button>
@@ -255,14 +316,39 @@ export class OtaUpdateCreatePageComponent {
     retryAttempts: 3,
     retryDelaySeconds: 3600,
     metadata: {},
-  } as { name: string; description: string; firmwareId: string; targetModelIds: string[]; targetRules: TargetRule[]; stages: Stage[]; scheduleAt: string; triggerOnApproval: boolean; enableAutoRetry: boolean; retryAttempts: number; retryDelaySeconds: number; metadata: Record<string, unknown> };
+    pauseOnErrorRate: 10,
+    autoRollback: false,
+  } as {
+    name: string;
+    description: string;
+    firmwareId: string;
+    targetModelIds: string[];
+    targetRules: TargetRule[];
+    stages: Stage[];
+    scheduleAt: string;
+    triggerOnApproval: boolean;
+    enableAutoRetry: boolean;
+    retryAttempts: number;
+    retryDelaySeconds: number;
+    metadata: Record<string, unknown>;
+    pauseOnErrorRate: number;
+    autoRollback: boolean;
+  };
 
   targetModelId = '';
   newRule: TargetRule = { ruleType: 'model', operator: '=', value: '' };
-  newStage: Stage = { stageNumber: 1, stageName: 'Stage 1', devicePercentage: 10, pauseCondition: 'none' };
+  newStage: Stage = {
+    stageNumber: 1,
+    stageName: 'Stage 1',
+    devicePercentage: 10,
+    pauseCondition: 'none',
+  };
   submitting = false;
 
-  constructor(private api: ApiService, private router: Router) {}
+  constructor(
+    private api: ApiService,
+    private router: Router,
+  ) {}
 
   addRule(): void {
     if (!this.newRule.ruleType || !this.newRule.operator || !this.newRule.value) {
@@ -284,16 +370,30 @@ export class OtaUpdateCreatePageComponent {
       ...this.newStage,
       stageNumber: this.campaign.stages.length + 1,
     });
-    this.newStage = { stageNumber: this.campaign.stages.length + 2, stageName: `Stage ${this.campaign.stages.length + 2}`, devicePercentage: 10, pauseCondition: 'none' };
+    this.newStage = {
+      stageNumber: this.campaign.stages.length + 2,
+      stageName: `Stage ${this.campaign.stages.length + 2}`,
+      devicePercentage: 10,
+      pauseCondition: 'none',
+    };
   }
 
   removeStage(index: number): void {
     this.campaign.stages.splice(index, 1);
-    this.campaign.stages = this.campaign.stages.map((stage, i) => ({ ...stage, stageNumber: i + 1 }));
+    this.campaign.stages = this.campaign.stages.map((stage, i) => ({
+      ...stage,
+      stageNumber: i + 1,
+    }));
   }
 
   submit(): void {
-    if (!this.campaign.name || !this.campaign.firmwareId || !this.targetModelId || this.campaign.targetRules.length === 0 || this.campaign.stages.length === 0) {
+    if (
+      !this.campaign.name ||
+      !this.campaign.firmwareId ||
+      !this.targetModelId ||
+      this.campaign.targetRules.length === 0 ||
+      this.campaign.stages.length === 0
+    ) {
       return;
     }
 
@@ -313,6 +413,8 @@ export class OtaUpdateCreatePageComponent {
         enableAutoRetry: this.campaign.enableAutoRetry,
         retryAttempts: this.campaign.retryAttempts,
         retryDelaySeconds: this.campaign.retryDelaySeconds,
+        pauseOnErrorRate: this.campaign.pauseOnErrorRate,
+        autoRollback: this.campaign.autoRollback,
       },
     };
 

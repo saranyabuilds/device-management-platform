@@ -1,6 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { createHash, createSign, createVerify } from 'crypto';
-import { readFileSync } from 'fs';
+import { createHash, createSign, createVerify, generateKeyPairSync, randomUUID } from 'crypto';
 
 @Injectable()
 export class CryptoService {
@@ -58,13 +57,70 @@ export class CryptoService {
     return this.publicKeyId;
   }
 
+  rotateSigningKey(actor = 'system'): { publicKeyId: string; publicKey: string } {
+    const previousKeyId = this.publicKeyId;
+    const keyPair = this.generateKeyPair();
+    this.privateKey = keyPair.privateKey;
+    this.publicKey = keyPair.publicKey;
+    this.publicKeyId = `firmware-key-${randomUUID().slice(0, 8)}-${Date.now()}`;
+    this.logger.warn(
+      `Firmware signing key rotated by ${actor}: ${previousKeyId} -> ${this.publicKeyId}`,
+    );
+    return { publicKeyId: this.publicKeyId, publicKey: this.publicKey };
+  }
+
+  getSigningKeyInfo(): { publicKeyId: string; algorithm: 'RSA-2048' } {
+    return { publicKeyId: this.publicKeyId, algorithm: 'RSA-2048' };
+  }
+
   private generateTestPrivateKey(): string {
-    // In production, load from secure vault
-    return process.env.FIRMWARE_SIGNING_PRIVATE_KEY || 'TEST_PRIVATE_KEY';
+    if (!process.env.FIRMWARE_SIGNING_PRIVATE_KEY) {
+      const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+      return privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+    }
+    return process.env.FIRMWARE_SIGNING_PRIVATE_KEY;
   }
 
   private generateTestPublicKey(): string {
-    // In production, load from secure vault
-    return process.env.FIRMWARE_SIGNING_PUBLIC_KEY || 'TEST_PUBLIC_KEY';
+    if (!process.env.FIRMWARE_SIGNING_PUBLIC_KEY) {
+      return this.derivePublicKeyFromPrivate();
+    }
+    return process.env.FIRMWARE_SIGNING_PUBLIC_KEY;
+  }
+
+  private derivePublicKeyFromPrivate(): string {
+    try {
+      const { createPrivateKey, createPublicKey } = require('crypto') as typeof import('crypto');
+      return createPublicKey(createPrivateKey(this.privateKey))
+        .export({ type: 'spki', format: 'pem' })
+        .toString();
+    } catch {
+      return '';
+    }
+  }
+
+  /**
+   * Generate a new RSA key pair
+   */
+  generateKeyPair(): { privateKey: string; publicKey: string } {
+    try {
+      const { privateKey, publicKey } = generateKeyPairSync('rsa', {
+        modulusLength: 2048,
+      });
+      return {
+        privateKey: privateKey.export({ type: 'pkcs1', format: 'pem' }).toString(),
+        publicKey: publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+      };
+    } catch (error) {
+      this.logger.error(`Failed to generate key pair: ${error}`);
+      throw error;
+    }
+  }
+
+  /**
+   * Generate a random key identifier
+   */
+  generateKeyIdentifier(): string {
+    return randomUUID();
   }
 }

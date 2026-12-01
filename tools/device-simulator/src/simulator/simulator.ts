@@ -37,7 +37,10 @@ export interface Publisher {
   }): Promise<void>;
 }
 
-export async function runSimulation(config: SimulatorConfig, publisher?: MqttPublisher | Publisher): Promise<SimulationResult> {
+export async function runSimulation(
+  config: SimulatorConfig,
+  publisher?: MqttPublisher | Publisher,
+): Promise<SimulationResult> {
   const startedAt = Date.now();
   const messages = createSimulationMessages(config);
   const serialNumbers = new Set(messages.map((message) => message.device.serialNumber));
@@ -74,6 +77,23 @@ export async function runSimulation(config: SimulatorConfig, publisher?: MqttPub
         payload: JSON.stringify(message.payload),
       });
       messagesPublished += 1;
+
+      if (message.kind === 'update') {
+        const payload = message.payload as Record<string, unknown>;
+        await publisher.publish({
+          clientId: credentialFromTemplate(config.mqtt.clientIdTemplate, message.device),
+          username: credentialFromTemplate(config.mqtt.usernameTemplate, message.device),
+          password,
+          topic: `campaigns/simulator/devices/${message.device.serialNumber}/ack`,
+          payload: JSON.stringify({
+            status: payload.acknowledgementStatus,
+            installedAt:
+              payload.status === 'UPDATE_COMPLETED' ? new Date().toISOString() : undefined,
+            errorMessage: payload.status === 'UPDATE_FAILED' ? payload.failureReason : undefined,
+          }),
+        });
+        messagesPublished += 1;
+      }
     } catch (error) {
       publishErrors += 1;
       logs.push({

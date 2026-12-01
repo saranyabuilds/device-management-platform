@@ -7,10 +7,21 @@ import { DeviceRegistryService } from './services/device-registry.service';
 import { S3Service } from './services/s3.service';
 import { CryptoService } from './services/crypto.service';
 import { MqttPublisherService } from './services/mqtt-publisher.service';
+import { FirmwareRepositoryService } from './services/firmware.repository';
+import { CampaignRepositoryService } from './services/campaign.repository';
 
 @Module({
   imports: [],
   controllers: [FirmwareController, CampaignController],
-  providers: [FirmwareService, CampaignService, DeviceRegistryService, S3Service, CryptoService, MqttPublisherService],
+  providers: [
+    FirmwareService,
+    CampaignService,
+    DeviceRegistryService,
+    S3Service,
+    CryptoService,
+    MqttPublisherService,
+    FirmwareRepositoryService,
+    CampaignRepositoryService,
+  ],
 })
 export class AppModule {}
