@@ -1,6 +1,7 @@
 import { inject, Injectable } from '@angular/core';
 import { Router } from '@angular/router';
-import { BehaviorSubject, Observable } from 'rxjs';
+import { HttpClient } from '@angular/common/http';
+import { BehaviorSubject, Observable, tap } from 'rxjs';
 
 export interface AdminUser {
   readonly displayName: string;
@@ -10,24 +11,25 @@ export interface AdminUser {
 }
 
 const AUTH_STORAGE_KEY = 'admin-portal.session';
-const SUPER_ADMIN_USER: AdminUser = {
-  displayName: 'Platform Admin',
-  email: 'admin@example.com',
-  roles: ['SUPER_ADMIN', 'ADMIN'],
-  permissions: [
-    'DEVICE_READ',
-    'DEVICE_WRITE',
-    'USER_READ',
-    'USER_WRITE',
-    'ROLE_MANAGE',
-    'AUDIT_READ',
-  ],
-};
+
+interface LoginResponse {
+  accessToken: string;
+  refreshToken: string;
+  user: {
+    displayName: string;
+    email: string;
+    roles: readonly string[];
+    permissions: readonly string[];
+  };
+}
 
 @Injectable({ providedIn: 'root' })
 export class AuthService {
   private readonly router = inject(Router);
-  private readonly currentUserSubject = new BehaviorSubject<AdminUser | null>(this.readStoredUser());
+  private readonly http = inject(HttpClient);
+  private readonly currentUserSubject = new BehaviorSubject<AdminUser | null>(
+    this.readStoredUser(),
+  );
   private readonly authenticatedSubject = new BehaviorSubject<boolean>(
     this.currentUserSubject.value !== null,
   );
@@ -44,14 +46,33 @@ export class AuthService {
   }
 
   login(): void {
-    localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(SUPER_ADMIN_USER));
-    this.authenticatedSubject.next(true);
-    this.currentUserSubject.next(SUPER_ADMIN_USER);
-    void this.router.navigateByUrl('/dashboard');
+    this.http
+      .post<LoginResponse>('http://localhost:8080/api/v1/auth/login', {
+        email: 'admin@example.com',
+        password: 'ChangeMe123!',
+      })
+      .subscribe({
+        next: (response) => {
+          const user: AdminUser = {
+            displayName: response.user.displayName,
+            email: response.user.email,
+            roles: response.user.roles,
+            permissions: response.user.permissions,
+          };
+          localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(user));
+          localStorage.setItem('admin-portal.access-token', response.accessToken);
+          localStorage.setItem('admin-portal.refresh-token', response.refreshToken);
+          this.authenticatedSubject.next(true);
+          this.currentUserSubject.next(user);
+          void this.router.navigateByUrl('/dashboard');
+        },
+      });
   }
 
   logout(redirectToLogin = true): void {
     localStorage.removeItem(AUTH_STORAGE_KEY);
+    localStorage.removeItem('admin-portal.access-token');
+    localStorage.removeItem('admin-portal.refresh-token');
     this.authenticatedSubject.next(false);
     this.currentUserSubject.next(null);
 
