@@ -1,119 +1,192 @@
 package com.devicemanagement.deviceapi.security;
 
+import com.devicemanagement.deviceapi.persistence.RoleEntity;
+import com.devicemanagement.deviceapi.persistence.RoleRepository;
+import jakarta.annotation.PostConstruct;
 import java.util.Arrays;
-import java.util.Comparator;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
-import org.springframework.stereotype.Service;
-import org.springframework.web.server.ResponseStatusException;
+import java.util.stream.Collectors;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
 
+/**
+ * Roles are stored in the database. Built-in system roles are defined here and re-applied on
+ * every startup, so code stays the source of truth for them; custom roles created through the
+ * API persist across restarts.
+ */
+@Slf4j
 @Service
+@RequiredArgsConstructor
 public class RoleManagementService {
 
-  private final Map<String, RoleDefinition> rolesById = new ConcurrentHashMap<>();
+  private static final List<RoleDefinition> SYSTEM_ROLES =
+      List.of(
+          systemRole(
+              UserRole.SUPER_ADMIN,
+              "Super Admin",
+              "Full platform administration",
+              Set.of(
+                  Permission.DEVICE_READ,
+                  Permission.DEVICE_WRITE,
+                  Permission.USER_READ,
+                  Permission.USER_WRITE,
+                  Permission.ROLE_MANAGE,
+                  Permission.AUDIT_READ)),
+          systemRole(
+              UserRole.ADMIN,
+              "Admin",
+              "Administrative access without role ownership",
+              Set.of(
+                  Permission.DEVICE_READ,
+                  Permission.DEVICE_WRITE,
+                  Permission.USER_READ,
+                  Permission.USER_WRITE,
+                  Permission.AUDIT_READ)),
+          systemRole(
+              UserRole.OPERATOR,
+              "Operator",
+              "Device operations access",
+              Set.of(Permission.DEVICE_READ, Permission.DEVICE_WRITE)),
+          systemRole(
+              UserRole.VIEWER, "Viewer", "Read-only device access", Set.of(Permission.DEVICE_READ)));
 
-  public RoleManagementService() {
-    addSystemRole(
-        UserRole.SUPER_ADMIN.name(),
-        "Super Admin",
-        "Full platform administration",
-        Set.of(
-            Permission.DEVICE_READ,
-            Permission.DEVICE_WRITE,
-            Permission.USER_READ,
-            Permission.USER_WRITE,
-            Permission.ROLE_MANAGE,
-            Permission.AUDIT_READ));
-    addSystemRole(
-        UserRole.ADMIN.name(),
-        "Admin",
-        "Administrative access without role ownership",
-        Set.of(
-            Permission.DEVICE_READ,
-            Permission.DEVICE_WRITE,
-            Permission.USER_READ,
-            Permission.USER_WRITE,
-            Permission.AUDIT_READ));
-    addSystemRole(
-        UserRole.OPERATOR.name(),
-        "Operator",
-        "Device operations access",
-        Set.of(Permission.DEVICE_READ, Permission.DEVICE_WRITE));
-    addSystemRole(
-        UserRole.VIEWER.name(), "Viewer", "Read-only device access", Set.of(Permission.DEVICE_READ));
+  private final RoleRepository roleRepository;
+
+  @PostConstruct
+  void seedSystemRoles() {
+    Map<String, RoleEntity> existing =
+        roleRepository.findAllById(SYSTEM_ROLES.stream().map(RoleDefinition::id).toList()).stream()
+            .collect(Collectors.toMap(RoleEntity::getId, role -> role));
+
+    List<RoleEntity> toSave =
+        SYSTEM_ROLES.stream()
+            .map(
+                definition -> {
+                  RoleEntity entity = existing.getOrDefault(definition.id(), new RoleEntity());
+                  entity.setId(definition.id());
+                  applyDefinition(entity, definition);
+                  return entity;
+                })
+            .toList();
+    roleRepository.saveAll(toSave);
+    log.info("System roles synchronized: {}", toSave.stream().map(RoleEntity::getId).toList());
   }
 
+  @Transactional(readOnly = true)
   public Set<Permission> permissionsForRoles(Set<String> roleIds) {
     return roleIds.stream()
         .map(this::requireActiveRole)
         .flatMap(role -> role.permissions().stream())
-        .collect(java.util.stream.Collectors.toUnmodifiableSet());
+        .collect(Collectors.toUnmodifiableSet());
   }
 
-  public java.util.List<RoleDefinition> getRoles() {
-    return rolesById.values().stream()
-        .sorted(Comparator.comparing(RoleDefinition::id))
-        .toList();
+  @Transactional(readOnly = true)
+  public List<RoleDefinition> getRoles() {
+    return roleRepository.findAll(Sort.by("id")).stream().map(RoleManagementService::toDefinition).toList();
   }
 
-  public java.util.List<Permission> getPermissions() {
+  public List<Permission> getPermissions() {
     return Arrays.stream(Permission.values()).toList();
   }
 
+  @Transactional
   public RoleDefinition createRole(String name, String description, Set<Permission> permissions) {
     String id = normalizeRoleId(name);
-    if (rolesById.containsKey(id)) {
-      throw new ResponseStatusException(HttpStatus.CONFLICT, "Role already exists");
+    if (roleRepository.existsById(id)) {
+      throw roleAlreadyExists();
     }
-    RoleDefinition role =
-        new RoleDefinition(id, name.trim(), description, Set.copyOf(permissions), true, false);
-    rolesById.put(id, role);
-    return role;
+
+    RoleEntity entity = new RoleEntity();
+    entity.setId(id);
+    applyDefinition(entity, new RoleDefinition(id, name.trim(), description, permissions, true, false));
+    try {
+      roleRepository.saveAndFlush(entity);
+    } catch (DataIntegrityViolationException exception) {
+      // Lost a race with a concurrent create of the same role id.
+      throw roleAlreadyExists();
+    }
+    return toDefinition(entity);
   }
 
+  @Transactional
   public RoleDefinition updateRole(
       String roleId, String name, String description, Set<Permission> permissions, boolean active) {
-    RoleDefinition existing = requireRole(roleId);
-    if (existing.systemRole()) {
+    RoleEntity existing = requireRoleEntity(roleId);
+    if (existing.isSystemRole()) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "System roles cannot be changed");
     }
 
-    RoleDefinition updated =
-        new RoleDefinition(
-            existing.id(), name.trim(), description, Set.copyOf(permissions), active, false);
-    rolesById.put(updated.id(), updated);
-    return updated;
+    applyDefinition(
+        existing,
+        new RoleDefinition(existing.getId(), name.trim(), description, permissions, active, false));
+    return toDefinition(roleRepository.save(existing));
   }
 
+  @Transactional(readOnly = true)
   public void validateRoleAssignments(Set<String> roleIds) {
     roleIds.forEach(this::requireActiveRole);
   }
 
-  private void addSystemRole(
-      String id, String name, String description, Set<Permission> permissions) {
-    rolesById.put(id, new RoleDefinition(id, name, description, permissions, true, true));
+  /** Whether the role exists and is active; used to skip stale stored assignments. */
+  @Transactional(readOnly = true)
+  public boolean isAssignable(String roleId) {
+    return roleRepository.findById(normalizeRoleId(roleId)).map(RoleEntity::isActive).orElse(false);
   }
 
   private RoleDefinition requireActiveRole(String roleId) {
-    RoleDefinition role = requireRole(roleId);
+    RoleDefinition role = toDefinition(requireRoleEntity(roleId));
     if (!role.active()) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Role is inactive: " + roleId);
     }
     return role;
   }
 
-  private RoleDefinition requireRole(String roleId) {
-    RoleDefinition role = rolesById.get(normalizeRoleId(roleId));
-    if (role == null) {
-      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unknown role: " + roleId);
-    }
-    return role;
+  private RoleEntity requireRoleEntity(String roleId) {
+    return roleRepository
+        .findById(normalizeRoleId(roleId))
+        .orElseThrow(
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unknown role: " + roleId));
   }
 
-  private String normalizeRoleId(String value) {
+  private static ResponseStatusException roleAlreadyExists() {
+    return new ResponseStatusException(HttpStatus.CONFLICT, "Role already exists");
+  }
+
+  private static void applyDefinition(RoleEntity entity, RoleDefinition definition) {
+    entity.setName(definition.name());
+    entity.setDescription(definition.description());
+    entity.setActive(definition.active());
+    entity.setSystemRole(definition.systemRole());
+    entity.setPermissions(new HashSet<>(definition.permissions()));
+  }
+
+  private static RoleDefinition toDefinition(RoleEntity entity) {
+    return new RoleDefinition(
+        entity.getId(),
+        entity.getName(),
+        entity.getDescription(),
+        Set.copyOf(entity.getPermissions()),
+        entity.isActive(),
+        entity.isSystemRole());
+  }
+
+  private static RoleDefinition systemRole(
+      UserRole role, String name, String description, Set<Permission> permissions) {
+    return new RoleDefinition(role.name(), name, description, permissions, true, true);
+  }
+
+  /** Canonical role id, e.g. "audit reviewer" -> "AUDIT_REVIEWER". */
+  static String normalizeRoleId(String value) {
     return value == null
         ? ""
         : value.trim().replaceAll("[^A-Za-z0-9]+", "_").toUpperCase(Locale.ROOT);

@@ -6,13 +6,21 @@ import com.devicemanagement.deviceapi.config.DeviceHeartbeatProperties;
 import com.devicemanagement.deviceapi.config.DeviceRegistrationProperties;
 import com.devicemanagement.deviceapi.dto.DeviceCreateRequest;
 import com.devicemanagement.deviceapi.dto.DeviceHeartbeatRequest;
+import com.devicemanagement.deviceapi.persistence.DeviceRepository;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase;
+import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
 
+@DataJpaTest
+@AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 class DeviceServiceImplTest {
+
+  @Autowired private DeviceRepository deviceRepository;
 
   @Test
   void markTimedOutDevicesOfflineTransitionsOnlineDevicesAfterTimeout() {
@@ -21,6 +29,7 @@ class DeviceServiceImplTest {
         new DeviceRegistrationProperties(null, null);
     DeviceServiceImpl service =
         new DeviceServiceImpl(
+            deviceRepository,
             registrationProperties,
             new DeviceHeartbeatProperties("devices/{serialNumber}/heartbeat", Duration.ofMinutes(5), false),
             new DeviceCertificateGenerator(registrationProperties, clock),
