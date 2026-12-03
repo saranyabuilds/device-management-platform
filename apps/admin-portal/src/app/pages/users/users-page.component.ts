@@ -192,9 +192,15 @@ interface RoleDraft {
                   @if (!role.active) {
                     <span class="muted">Inactive</span>
                   }
-                  @if (!role.systemRole && role.active) {
-                    <button mat-button type="button" (click)="deactivateRole(role)" [disabled]="vm.loading">
-                      Deactivate
+                  @if (!role.systemRole) {
+                    <button
+                      mat-button
+                      type="button"
+                      (click)="setRoleActive(role, !role.active)"
+                      [disabled]="vm.loading"
+                      [attr.data-testid]="'role-toggle-' + role.id"
+                    >
+                      {{ role.active ? 'Deactivate' : 'Activate' }}
                     </button>
                   }
                 </div>
@@ -326,7 +332,7 @@ export class UsersPageComponent implements OnInit {
       });
   }
 
-  deactivateRole(role: RoleResponse): void {
+  setRoleActive(role: RoleResponse, active: boolean): void {
     this.vmSubject.next({ ...this.vmSubject.value, loading: true });
     this.api
       .put<
@@ -336,20 +342,21 @@ export class UsersPageComponent implements OnInit {
         name: role.name,
         description: role.description,
         permissions: role.permissions,
-        active: false,
+        active,
       })
-      .pipe(finalize(() => this.vmSubject.next({ ...this.vmSubject.value, loading: false })))
       .subscribe({
-        next: (updatedRole) => {
-          this.vmSubject.next({
-            ...this.vmSubject.value,
-            roles: this.vmSubject.value.roles.map((candidate) =>
-              candidate.id === updatedRole.id ? updatedRole : candidate,
-            ),
-          });
-          this.notifications.showInfo('Role deactivated.');
+        next: () => {
+          this.notifications.showInfo(active ? 'Role activated.' : 'Role deactivated.');
+          // Users' effective roles and permissions depend on role status, so reload both;
+          // the reload also clears the loading state.
+          this.loadAccessModel();
         },
-        error: () => this.notifications.showError('Unable to deactivate role.'),
+        error: () => {
+          this.vmSubject.next({ ...this.vmSubject.value, loading: false });
+          this.notifications.showError(
+            active ? 'Unable to activate role.' : 'Unable to deactivate role.',
+          );
+        },
       });
   }
 
