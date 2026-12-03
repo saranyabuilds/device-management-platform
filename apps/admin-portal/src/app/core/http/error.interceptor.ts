@@ -1,12 +1,18 @@
 import { HttpErrorResponse, HttpInterceptorFn } from '@angular/common/http';
 import { inject } from '@angular/core';
 import { catchError, throwError } from 'rxjs';
-import { AuthService } from '../auth/auth.service';
+import { AUTH_API_URL, AuthService } from '../auth/auth.service';
 import { NotificationService } from '../notifications/notification.service';
 
 export const apiErrorInterceptor: HttpInterceptorFn = (request, next) => {
   const authService = inject(AuthService);
   const notifications = inject(NotificationService);
+
+  // Auth calls (login, logout, refresh) report their own errors; a 401 there means
+  // bad credentials, not an expired session, so skip global handling.
+  if (request.url.startsWith(`${AUTH_API_URL}/`)) {
+    return next(request);
+  }
 
   return next(request).pipe(
     catchError((error: unknown) => {
