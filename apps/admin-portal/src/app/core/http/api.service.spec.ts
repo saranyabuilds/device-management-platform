@@ -25,9 +25,7 @@ describe('ApiService', () => {
       expect(response).toEqual({ id: 'device-1' });
     });
 
-    const request = httpTesting.expectOne(
-      'http://localhost:8080/api/v1/devices?page=1&active=true',
-    );
+    const request = httpTesting.expectOne('/api/v1/devices?page=1&active=true');
     expect(request.request.method).toBe('GET');
     request.flush({ id: 'device-1' });
   });
@@ -39,7 +37,7 @@ describe('ApiService', () => {
         expect(response.id).toBe('device-1');
       });
 
-    const request = httpTesting.expectOne('http://localhost:8080/api/v1/devices');
+    const request = httpTesting.expectOne('/api/v1/devices');
     expect(request.request.method).toBe('POST');
     expect(request.request.body).toEqual({ serialNumber: 'SN-001' });
     request.flush({ id: 'device-1' });
@@ -50,9 +48,7 @@ describe('ApiService', () => {
       expect(response.type).toBe('text/csv');
     });
 
-    const request = httpTesting.expectOne(
-      'http://localhost:8080/api/v1/devices/export?serialNumber=SN-001',
-    );
+    const request = httpTesting.expectOne('/api/v1/devices/export?serialNumber=SN-001');
     expect(request.request.method).toBe('GET');
     expect(request.request.responseType).toBe('blob');
     request.flush(new Blob(['deviceId,serialNumber'], { type: 'text/csv' }));

@@ -17,6 +17,7 @@
     "start:admin-portal": "nx serve admin-portal",
     "start:device-api": "cd services/device-api && ./mvnw spring-boot:run",
     "start:firmware-api": "nx serve firmware-api",
+    "start:telemetry-api": "nx serve telemetry-api",
     "start:ota": "nx serve ota-update-service",
     "simulate:devices": "nx run device-simulator:run",
     "build:device-api": "cd services/device-api && ./mvnw clean package",
