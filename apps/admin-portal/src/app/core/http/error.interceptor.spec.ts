@@ -70,4 +70,19 @@ describe('apiErrorInterceptor', () => {
       .expectOne('/api/v1/devices')
       .flush({ message: 'unauthorized' }, { status: 401, statusText: 'Unauthorized' });
   });
+
+  it('should leave failed sign-ins to the caller instead of treating them as expired sessions', (done) => {
+    apiService.post('auth/login', { email: 'admin@example.com', password: 'wrong' }).subscribe({
+      error: (error: unknown) => {
+        expect(error).toBeTruthy();
+        expect(notifications.showError).not.toHaveBeenCalled();
+        expect(authService.logout).not.toHaveBeenCalled();
+        done();
+      },
+    });
+
+    httpTesting
+      .expectOne('/api/v1/auth/login')
+      .flush({ message: 'Invalid email or password' }, { status: 401, statusText: 'Unauthorized' });
+  });
 });

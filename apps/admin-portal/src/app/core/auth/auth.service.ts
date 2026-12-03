@@ -1,7 +1,13 @@
 import { inject, Injectable } from '@angular/core';
 import { Router } from '@angular/router';
 import { HttpClient } from '@angular/common/http';
-import { BehaviorSubject, Observable, tap } from 'rxjs';
+import { BehaviorSubject, catchError, EMPTY, map, Observable, tap } from 'rxjs';
+import { environment } from '../../../environments/environment';
+
+/** Base URL of the device-api auth endpoints (login, logout, refresh). */
+export const AUTH_API_URL = `${environment.apiBaseUrl.replace(/\/$/, '')}/auth`;
+const ACCESS_TOKEN_KEY = 'admin-portal.access-token';
+const REFRESH_TOKEN_KEY = 'admin-portal.refresh-token';
 
 export interface AdminUser {
   readonly displayName: string;
@@ -45,14 +51,15 @@ export class AuthService {
     return this.currentUserSubject.value?.permissions.includes(permission) ?? false;
   }
 
-  login(): void {
-    this.http
-      .post<LoginResponse>('http://localhost:8080/api/v1/auth/login', {
-        email: 'admin@example.com',
-        password: 'ChangeMe123!',
-      })
-      .subscribe({
-        next: (response) => {
+  /**
+   * Authenticates against device-api. Emits the signed-in user on success and
+   * navigates to the dashboard; errors are passed to the caller to display.
+   */
+  login(email: string, password: string): Observable<AdminUser> {
+    return this.http
+      .post<LoginResponse>(`${AUTH_API_URL}/login`, { email: email.trim(), password })
+      .pipe(
+        map((response) => {
           const user: AdminUser = {
             displayName: response.user.displayName,
             email: response.user.email,
@@ -60,19 +67,29 @@ export class AuthService {
             permissions: response.user.permissions,
           };
           localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(user));
-          localStorage.setItem('admin-portal.access-token', response.accessToken);
-          localStorage.setItem('admin-portal.refresh-token', response.refreshToken);
+          localStorage.setItem(ACCESS_TOKEN_KEY, response.accessToken);
+          localStorage.setItem(REFRESH_TOKEN_KEY, response.refreshToken);
           this.authenticatedSubject.next(true);
           this.currentUserSubject.next(user);
-          void this.router.navigateByUrl('/dashboard');
-        },
-      });
+          return user;
+        }),
+        tap(() => void this.router.navigateByUrl('/dashboard')),
+      );
   }
 
   logout(redirectToLogin = true): void {
+    const refreshToken = localStorage.getItem(REFRESH_TOKEN_KEY);
+    if (refreshToken) {
+      // Revoke the refresh token server-side; local sign-out must not depend on it.
+      this.http
+        .post<void>(`${AUTH_API_URL}/logout`, { refreshToken })
+        .pipe(catchError(() => EMPTY))
+        .subscribe();
+    }
+
     localStorage.removeItem(AUTH_STORAGE_KEY);
-    localStorage.removeItem('admin-portal.access-token');
-    localStorage.removeItem('admin-portal.refresh-token');
+    localStorage.removeItem(ACCESS_TOKEN_KEY);
+    localStorage.removeItem(REFRESH_TOKEN_KEY);
     this.authenticatedSubject.next(false);
     this.currentUserSubject.next(null);
 

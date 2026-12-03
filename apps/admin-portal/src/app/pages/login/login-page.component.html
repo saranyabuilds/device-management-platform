@@ -4,9 +4,83 @@
     <h1 id="login-title">Device Management Admin</h1>
     <p>Sign in to manage devices, firmware, users, and operational settings.</p>
 
-    <button mat-flat-button color="primary" type="button" (click)="login()">
-      <mat-icon>login</mat-icon>
-      Simulated Login
-    </button>
+    <form class="login__form" [formGroup]="form" (ngSubmit)="submit()" novalidate>
+      <mat-form-field appearance="outline">
+        <mat-label>Email</mat-label>
+        <input
+          matInput
+          type="email"
+          formControlName="email"
+          autocomplete="username"
+          data-testid="login-email"
+        />
+        <mat-icon matPrefix>mail</mat-icon>
+        @if (form.controls.email.hasError('required')) {
+          <mat-error>Email is required</mat-error>
+        } @else if (form.controls.email.hasError('email')) {
+          <mat-error>Enter a valid email address</mat-error>
+        }
+      </mat-form-field>
+
+      <mat-form-field appearance="outline">
+        <mat-label>Password</mat-label>
+        <input
+          matInput
+          [type]="hidePassword() ? 'password' : 'text'"
+          formControlName="password"
+          autocomplete="current-password"
+          data-testid="login-password"
+        />
+        <mat-icon matPrefix>lock</mat-icon>
+        <button
+          mat-icon-button
+          matSuffix
+          type="button"
+          (click)="togglePasswordVisibility()"
+          [attr.aria-label]="hidePassword() ? 'Show password' : 'Hide password'"
+        >
+          <mat-icon>{{ hidePassword() ? 'visibility' : 'visibility_off' }}</mat-icon>
+        </button>
+        @if (form.controls.password.hasError('required')) {
+          <mat-error>Password is required</mat-error>
+        }
+      </mat-form-field>
+
+      @if (errorMessage(); as message) {
+        <div class="login__error" role="alert" data-testid="login-error">
+          <mat-icon>error_outline</mat-icon>
+          <span>{{ message }}</span>
+        </div>
+      }
+
+      <button
+        mat-flat-button
+        color="primary"
+        type="submit"
+        [disabled]="submitting()"
+        data-testid="login-submit"
+      >
+        <span class="login__submit-content">
+          @if (submitting()) {
+            <mat-spinner diameter="18" />
+            Signing in…
+          } @else {
+            <mat-icon>login</mat-icon>
+            Sign in
+          }
+        </span>
+      </button>
+    </form>
+
+    @if (demoAccounts.length > 0) {
+      <div class="login__demo">
+        <span class="login__demo-label">Demo accounts (dev only):</span>
+        @for (account of demoAccounts; track account.email) {
+          <button mat-stroked-button type="button" (click)="useDemoAccount(account)">
+            {{ account.label }}
+          </button>
+        }
+      </div>
+    }
   </section>
 </main>
