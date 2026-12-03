@@ -79,12 +79,29 @@ Run a backend service:
 pnpm start:device-api
 ```
 
-Run remaining generated backend placeholders:
+Run the NestJS backends:
 
 ```bash
-pnpm start:firmware-api
-pnpm start:ota
+pnpm start:firmware-api     # http://localhost:3001/api/v1 (firmware + campaigns)
+pnpm start:telemetry-api    # http://localhost:3002/api/v1 (telemetry)
+pnpm start:ota              # http://localhost:3003 (placeholder)
 ```
+
+Local ports (override any service with the `PORT` env var):
+
+| Service              | Port | Routes                                             |
+| -------------------- | ---- | -------------------------------------------------- |
+| admin-portal (dev)   | 4200 | UI; proxies `/api/v1/*` to the services            |
+| device-api           | 8080 | `/api/v1/auth`, `/devices`, `/users`, `/roles`     |
+| firmware-api         | 3001 | `/api/v1/firmware`, `/api/v1/campaigns`, `/health` |
+| telemetry-api        | 3002 | `/api/v1/telemetry`, `/health`                     |
+| ota-update-service   | 3003 | placeholder                                        |
+| notification-service | 3004 | placeholder                                        |
+| Grafana              | 3000 | observability dashboards                           |
+
+In development the admin portal calls the relative `/api/v1` base URL and
+[apps/admin-portal/proxy.conf.json](apps/admin-portal/proxy.conf.json) routes
+each path to the owning service.
 
 Validate the workspace:
 

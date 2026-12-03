@@ -12,7 +12,7 @@ export class MqttPublisherService implements OnModuleDestroy {
   private readonly logger = new Logger(MqttPublisherService.name);
   private readonly brokerUrl = process.env.MQTT_BROKER_URL || 'mqtt://mosquitto:1883';
   private readonly notificationServiceUrl =
-    process.env.NOTIFICATION_SERVICE_URL || 'http://notification-service:3000';
+    process.env.NOTIFICATION_SERVICE_URL || 'http://notification-service:3004';
   private client: MqttClient | null = null;
   private connectionPromise: Promise<MqttClient> | null = null;
   private acknowledgementCallback:

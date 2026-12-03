@@ -14,7 +14,7 @@ export class AppController {
     return this.appService.getData();
   }
 
-  @Post('api/v1/telemetry')
+  @Post('telemetry')
   ingest(
     @Body() body: { deviceId: string; timestamp?: string; payload?: Record<string, unknown> },
   ) {
@@ -25,12 +25,12 @@ export class AppController {
     });
   }
 
-  @Get('api/v1/telemetry/summary')
+  @Get('telemetry/summary')
   summary() {
     return this.telemetryService.getSummary();
   }
 
-  @Get('api/v1/telemetry/devices/:deviceId')
+  @Get('telemetry/devices/:deviceId')
   history(@Param('deviceId') deviceId: string, @Query('limit') limit = '100') {
     return this.telemetryService.getDeviceHistory(deviceId, Number(limit));
   }

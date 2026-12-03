@@ -20,7 +20,7 @@ import { FirmwareMetadata, FirmwareDownloadUrl } from '@device-management-platfo
 import { Request } from 'express';
 import { CryptoService } from '../services/crypto.service';
 
-@Controller('api/v1/firmware')
+@Controller('firmware')
 export class FirmwareController {
   private readonly logger = new Logger(FirmwareController.name);
 
@@ -65,6 +65,33 @@ export class FirmwareController {
       },
       actor,
     );
+  }
+
+  /**
+   * GET /api/v1/firmware/catalog
+   * Get firmware catalog
+   */
+  @Get('catalog')
+  async getCatalog(): Promise<FirmwareMetadata[]> {
+    return this.firmwareService.getCatalog();
+  }
+
+  /**
+   * GET /api/v1/firmware/signing-key
+   * Get current signing key info
+   */
+  @Get('signing-key')
+  getSigningKey() {
+    return this.cryptoService.getSigningKeyInfo();
+  }
+
+  /**
+   * POST /api/v1/firmware/signing-key/rotate
+   * Rotate signing key
+   */
+  @Post('signing-key/rotate')
+  rotateSigningKey(@Req() req: Request) {
+    return this.cryptoService.rotateSigningKey(this.getActor(req));
   }
 
   /**
@@ -150,33 +177,6 @@ export class FirmwareController {
   @Get(':id/audit-logs')
   async getAuditLogs(@Param('id') firmwareId: string) {
     return this.firmwareService.getAuditLogs(firmwareId);
-  }
-
-  /**
-   * GET /api/v1/firmware/catalog
-   * Get firmware catalog
-   */
-  @Get('catalog')
-  async getCatalog(): Promise<FirmwareMetadata[]> {
-    return this.firmwareService.getCatalog();
-  }
-
-  /**
-   * GET /api/v1/firmware/signing-key
-   * Get current signing key info
-   */
-  @Get('signing-key')
-  getSigningKey() {
-    return this.cryptoService.getSigningKeyInfo();
-  }
-
-  /**
-   * POST /api/v1/firmware/signing-key/rotate
-   * Rotate signing key
-   */
-  @Post('signing-key/rotate')
-  rotateSigningKey(@Req() req: Request) {
-    return this.cryptoService.rotateSigningKey(this.getActor(req));
   }
 
   /**

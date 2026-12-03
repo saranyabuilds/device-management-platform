@@ -65,7 +65,10 @@
           "buildTarget": "admin-portal:build:development"
         }
       },
-      "defaultConfiguration": "development"
+      "defaultConfiguration": "development",
+      "options": {
+        "proxyConfig": "apps/admin-portal/proxy.conf.json"
+      }
     },
     "lint": {
       "executor": "@nx/eslint:lint"

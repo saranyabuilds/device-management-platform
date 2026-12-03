@@ -1,4 +1,6 @@
 import { Module } from '@nestjs/common';
+import { AppController } from './app.controller';
+import { AppService } from './app.service';
 import { FirmwareController } from './controllers/firmware.controller';
 import { CampaignController } from './controllers/campaign.controller';
 import { FirmwareService } from './services/firmware.service';
@@ -12,8 +14,9 @@ import { CampaignRepositoryService } from './services/campaign.repository';
 
 @Module({
   imports: [],
-  controllers: [FirmwareController, CampaignController],
+  controllers: [AppController, FirmwareController, CampaignController],
   providers: [
+    AppService,
     FirmwareService,
     CampaignService,
     DeviceRegistryService,

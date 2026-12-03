@@ -6,18 +6,19 @@ This is a production-ready firmware management system that handles secure upload
 
 ## ✅ Completion Status
 
-| Task | Status | Location | Details |
-|------|--------|----------|---------|
-| 1. Firmware Upload API | ✅ Complete | `apps/firmware-api/src/app/controllers/firmware.controller.ts` | POST /api/v1/firmware/upload with multipart form |
-| 2. S3 Integration | ✅ Complete | `apps/firmware-api/src/app/services/s3.service.ts` | AWS S3 + MinIO support with versioning |
-| 3. Firmware Metadata | ✅ Complete | `libs/firmware-domain/src/lib/firmware.types.ts` | Comprehensive metadata interface with audit trail |
-| 4. Version Management | ✅ Complete | `libs/firmware-domain/src/lib/firmware.types.ts` | Semantic versioning with duplicate prevention |
-| 5. Checksum Generation | ✅ Complete | `apps/firmware-api/src/app/services/crypto.service.ts` | SHA-256 automatic computation |
-| 6. Firmware Signing | ✅ Complete | `apps/firmware-api/src/app/services/crypto.service.ts` | RSA-2048 with SHA-256 digest |
+| Task                   | Status      | Location                                                       | Details                                           |
+| ---------------------- | ----------- | -------------------------------------------------------------- | ------------------------------------------------- |
+| 1. Firmware Upload API | ✅ Complete | `apps/firmware-api/src/app/controllers/firmware.controller.ts` | POST /api/v1/firmware/upload with multipart form  |
+| 2. S3 Integration      | ✅ Complete | `apps/firmware-api/src/app/services/s3.service.ts`             | AWS S3 + MinIO support with versioning            |
+| 3. Firmware Metadata   | ✅ Complete | `libs/firmware-domain/src/lib/firmware.types.ts`               | Comprehensive metadata interface with audit trail |
+| 4. Version Management  | ✅ Complete | `libs/firmware-domain/src/lib/firmware.types.ts`               | Semantic versioning with duplicate prevention     |
+| 5. Checksum Generation | ✅ Complete | `apps/firmware-api/src/app/services/crypto.service.ts`         | SHA-256 automatic computation                     |
+| 6. Firmware Signing    | ✅ Complete | `apps/firmware-api/src/app/services/crypto.service.ts`         | RSA-2048 with SHA-256 digest                      |
 
 ## Architecture
 
 ### Project Structure
+
 ```
 device-management-platform/
 ├── apps/firmware-api/              # NestJS backend service
@@ -47,7 +48,9 @@ device-management-platform/
 ## Key Components
 
 ### 1. FirmwareController
+
 **9 REST Endpoints** for complete firmware lifecycle:
+
 - `POST /api/v1/firmware/upload` - Upload new firmware
 - `GET /api/v1/firmware/{id}` - Get firmware metadata
 - `GET /api/v1/firmware/model/{id}/latest` - Latest approved version
@@ -59,7 +62,9 @@ device-management-platform/
 - `GET /api/v1/firmware/{id}/audit-logs` - Audit trail
 
 ### 2. FirmwareService
+
 **9 Core Business Logic Methods:**
+
 - `uploadFirmware()` - Validates version, computes checksum, signs, stores
 - `approveFirmware()` - Release manager approval workflow
 - `getFirmware()` - Retrieve by ID with error handling
@@ -71,7 +76,9 @@ device-management-platform/
 - `getAuditLogs()` - Operation history
 
 ### 3. S3Service
+
 **Cloud Storage Abstraction:**
+
 - `uploadFirmware()` - PUT with AES-256 encryption
 - `downloadFirmware()` - GET with stream handling
 - `getPresignedDownloadUrl()` - Time-bound access (default 1 hour)
@@ -79,30 +86,37 @@ device-management-platform/
 - Supports AWS S3, MinIO, LocalStack via configurable endpoint
 
 ### 4. CryptoService
+
 **Cryptographic Operations:**
+
 - `computeSha256()` - 64-character hex digest
 - `signFirmware()` - RSA-2048 with SHA-256
 - `verifyFirmware()` - Signature validation
 - `getPublicKeyId()` - Key version tracking
 
 ### 5. SemanticVersion Class
+
 **Version Management:**
+
 ```typescript
 class SemanticVersion {
-  constructor(versionString: string) // Validates MAJOR.MINOR.PATCH
-  isGreaterThan(other: SemanticVersion): boolean
-  equals(other: SemanticVersion): boolean
-  toString(): string
+  constructor(versionString: string); // Validates MAJOR.MINOR.PATCH
+  isGreaterThan(other: SemanticVersion): boolean;
+  equals(other: SemanticVersion): boolean;
+  toString(): string;
 }
 ```
 
 Features:
+
 - Enforces format: `1.0.0`, `2.5.13`, etc.
 - Prevents: `1.0`, `v1.0.0`, `1.0.0-beta`
 - Sorted comparison for latest detection
 
 ### 6. FirmwareMetadata Interface
+
 **Complete Firmware Information:**
+
 ```typescript
 interface FirmwareMetadata {
   id: string;
@@ -127,7 +141,9 @@ interface FirmwareMetadata {
 ```
 
 ### 7. AuditLogEntry Interface
+
 **Complete Operation Tracking:**
+
 ```typescript
 interface AuditLogEntry {
   id: string;
@@ -143,6 +159,7 @@ interface AuditLogEntry {
 ## Getting Started
 
 ### Quick Start (Docker Compose)
+
 ```bash
 # Start entire stack (MinIO, PostgreSQL, Redis, Firmware API)
 docker-compose -f docker-compose.firmware.yml up -d
@@ -151,13 +168,14 @@ docker-compose -f docker-compose.firmware.yml up -d
 sleep 10
 
 # Test API
-curl -X POST http://localhost:3000/api/v1/firmware/upload \
+curl -X POST http://localhost:3001/api/v1/firmware/upload \
   -F "modelId=device-x1" \
   -F "version=1.0.0" \
   -F "file=@firmware.bin"
 ```
 
 ### Local Development
+
 ```bash
 # Install dependencies
 pnpm install
@@ -175,6 +193,7 @@ pnpm build:firmware-api
 ## Configuration
 
 ### Required Environment Variables
+
 ```bash
 # S3 Storage
 AWS_REGION=us-east-1
@@ -195,26 +214,31 @@ PRESIGNED_URL_EXPIRATION_SECONDS=3600
 ## Security Features
 
 ### 🔒 Encryption at Rest
+
 - AWS S3 server-side encryption (AES-256)
 - All objects encrypted with managed keys
 
 ### 🔒 Checksum Verification
+
 - SHA-256 hashing of all firmware
 - Automatic verification before download
 - Corruption detection
 
 ### 🔒 Digital Signatures
+
 - RSA-2048 signing algorithm
 - SHA-256 digest
 - Public key tracking for rotation
 - Device-side verification capability
 
 ### 🔒 Access Control
+
 - Presigned URLs expire after 1 hour (configurable)
 - No long-lived credentials to devices
 - Time-bound download access
 
 ### 🔒 Audit Trail
+
 - All operations logged (UPLOAD, APPROVE, DOWNLOAD, DELETE, SIGN)
 - Actor attribution with timestamp
 - IP address tracking
@@ -223,11 +247,13 @@ PRESIGNED_URL_EXPIRATION_SECONDS=3600
 ## Testing
 
 ### Test Files Included
+
 - `firmware.service.spec.ts` - Service layer (9 tests)
 - `crypto.service.spec.ts` - Cryptography (5 tests)
 - `firmware.controller.spec.ts` - API endpoints (6 tests)
 
 ### Run Tests
+
 ```bash
 pnpm test:firmware-api
 pnpm test:firmware-api --coverage
@@ -236,6 +262,7 @@ pnpm test:firmware-api --coverage
 ## Documentation
 
 ### Available Documentation
+
 - **API Reference**: [firmware-management.md](docs/firmware-management.md)
 - **Deployment Guide**: [firmware-deployment.md](docs/firmware-deployment.md)
 - **Implementation Details**: [FIRMWARE_IMPLEMENTATION_SUMMARY.md](docs/FIRMWARE_IMPLEMENTATION_SUMMARY.md)
@@ -244,8 +271,9 @@ pnpm test:firmware-api --coverage
 ## API Examples
 
 ### Upload Firmware
+
 ```bash
-curl -X POST http://localhost:3000/api/v1/firmware/upload \
+curl -X POST http://localhost:3001/api/v1/firmware/upload \
   -F "modelId=device-x1" \
   -F "version=1.0.0" \
   -F "file=@firmware.bin" \
@@ -253,36 +281,42 @@ curl -X POST http://localhost:3000/api/v1/firmware/upload \
 ```
 
 ### Approve Firmware
+
 ```bash
-curl -X PATCH http://localhost:3000/api/v1/firmware/fw-123/approve \
+curl -X PATCH http://localhost:3001/api/v1/firmware/fw-123/approve \
   -H "Authorization: Bearer token"
 ```
 
 ### Get Download URL
+
 ```bash
-curl http://localhost:3000/api/v1/firmware/fw-123/download-url \
+curl http://localhost:3001/api/v1/firmware/fw-123/download-url \
   -H "Authorization: Bearer token"
 ```
 
 ### Verify Integrity
+
 ```bash
-curl http://localhost:3000/api/v1/firmware/fw-123/verify
+curl http://localhost:3001/api/v1/firmware/fw-123/verify
 ```
 
 ## Monitoring & Observability
 
 ### Health Endpoints
+
 ```bash
 # API health
-curl http://localhost:3000/health
+curl http://localhost:3001/health
 ```
 
 ### Logging
+
 - Comprehensive request/response logging
 - Operation audit trail in database
 - S3 access logs via CloudTrail
 
 ### Metrics (Ready for Prometheus)
+
 - Upload duration
 - S3 operation counts
 - Validation failures
@@ -291,18 +325,21 @@ curl http://localhost:3000/health
 ## Roadmap & Future Work
 
 ### Near Term (Database Persistence)
+
 - [ ] PostgreSQL schema and TypeORM entities
 - [ ] Replace in-memory repositories with database queries
 - [ ] Add database transaction support
 - [ ] Implement audit log retention policies
 
 ### Medium Term (Security & Auth)
+
 - [ ] JWT authentication middleware
 - [ ] Role-based access control (admin, release-manager, device)
 - [ ] API key management for devices
 - [ ] Rate limiting and quota enforcement
 
 ### Long Term (Scale & Integration)
+
 - [ ] Kafka integration for OTA update notifications
 - [ ] Redis caching layer for frequently accessed versions
 - [ ] Multi-region replication
@@ -315,6 +352,7 @@ curl http://localhost:3000/health
 ### Common Issues
 
 **Issue: "S3 bucket not found"**
+
 ```bash
 # Ensure bucket exists
 aws s3 ls s3://firmware-artifacts/
@@ -323,6 +361,7 @@ mc ls local/firmware-artifacts
 ```
 
 **Issue: "Invalid version format"**
+
 ```bash
 # Version must be MAJOR.MINOR.PATCH
 # Valid: 1.0.0
@@ -330,6 +369,7 @@ mc ls local/firmware-artifacts
 ```
 
 **Issue: "Signature verification failed"**
+
 ```bash
 # Ensure public key matches signing key
 # Check FIRMWARE_SIGNING_PUBLIC_KEY environment variable
@@ -338,6 +378,7 @@ mc ls local/firmware-artifacts
 ## Support
 
 For issues, questions, or contributions:
+
 1. Check the documentation in `/docs/`
 2. Review test cases for usage examples
 3. Check environment configuration

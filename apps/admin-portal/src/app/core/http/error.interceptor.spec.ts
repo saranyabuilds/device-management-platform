@@ -51,7 +51,7 @@ describe('apiErrorInterceptor', () => {
     });
 
     httpTesting
-      .expectOne('http://localhost:8080/api/v1/devices')
+      .expectOne('/api/v1/devices')
       .flush({ message: 'failed' }, { status: 500, statusText: 'Server Error' });
   });
 
@@ -67,7 +67,7 @@ describe('apiErrorInterceptor', () => {
     });
 
     httpTesting
-      .expectOne('http://localhost:8080/api/v1/devices')
+      .expectOne('/api/v1/devices')
       .flush({ message: 'unauthorized' }, { status: 401, statusText: 'Unauthorized' });
   });
 });
