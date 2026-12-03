@@ -2,6 +2,7 @@ package com.devicemanagement.deviceapi.service;
 
 import com.devicemanagement.deviceapi.config.DeviceHeartbeatProperties;
 import com.devicemanagement.deviceapi.config.DeviceRegistrationProperties;
+import com.devicemanagement.deviceapi.dto.DeviceCertificateMetadata;
 import com.devicemanagement.deviceapi.dto.DeviceCreateRequest;
 import com.devicemanagement.deviceapi.dto.DeviceEventResponse;
 import com.devicemanagement.deviceapi.dto.DeviceFirmwareHistoryResponse;
@@ -16,24 +17,33 @@ import com.devicemanagement.deviceapi.dto.DeviceResponse;
 import com.devicemanagement.deviceapi.exception.DeviceNotFoundException;
 import com.devicemanagement.deviceapi.exception.DeviceRegistrationValidationException;
 import com.devicemanagement.deviceapi.exception.DuplicateDeviceException;
+import com.devicemanagement.deviceapi.persistence.DeviceEntity;
+import com.devicemanagement.deviceapi.persistence.DeviceRepository;
+import jakarta.persistence.criteria.Predicate;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 @Slf4j
 @Service
+@Transactional
 public class DeviceServiceImpl implements DeviceService {
 
   private static final String DEFAULT_STATUS = "ACTIVE";
@@ -52,18 +62,23 @@ public class DeviceServiceImpl implements DeviceService {
           "certificateId",
           "createdAt",
           "updatedAt");
+  /** Inventory order: newest registrations first, serial number as a stable tiebreaker. */
+  private static final Sort INVENTORY_SORT =
+      Sort.by(Sort.Order.desc("createdAt"), Sort.Order.asc("serialNumber"));
 
-  private final Map<String, DeviceResponse> devicesBySerialNumber = new ConcurrentHashMap<>();
+  private final DeviceRepository deviceRepository;
   private final DeviceRegistrationProperties registrationProperties;
   private final DeviceHeartbeatProperties heartbeatProperties;
   private final DeviceCertificateGenerator certificateGenerator;
   private final Clock clock;
 
   public DeviceServiceImpl(
+      DeviceRepository deviceRepository,
       DeviceRegistrationProperties registrationProperties,
       DeviceHeartbeatProperties heartbeatProperties,
       DeviceCertificateGenerator certificateGenerator,
       Clock clock) {
+    this.deviceRepository = deviceRepository;
     this.registrationProperties = registrationProperties;
     this.heartbeatProperties = heartbeatProperties;
     this.certificateGenerator = certificateGenerator;
@@ -77,33 +92,40 @@ public class DeviceServiceImpl implements DeviceService {
 
     log.debug("Registering device with serialNumber={}", normalizedSerialNumber);
 
-    LocalDateTime now = LocalDateTime.now(clock);
-    String deviceId = UUID.randomUUID().toString();
-
-    DeviceResponse response =
-        DeviceResponse.builder()
-            .id(deviceId)
-            .serialNumber(normalizedSerialNumber)
-            .deviceModel(request.deviceModel())
-            .firmwareVersion(request.firmwareVersion())
-            .customerId(request.customerId())
-            .location(request.location())
-            .status(DEFAULT_STATUS)
-            .registrationStatus(DeviceRegistrationStatus.REGISTERED.name())
-            .onboardingStatus(DeviceOnboardingStatus.PENDING_ACTIVATION.name())
-            .certificate(certificateGenerator.issueCertificate(deviceId, normalizedSerialNumber))
-            .lastSeenAt(null)
-            .connectivityStatus(DeviceConnectivityStatus.UNKNOWN.name())
-            .createdAt(now)
-            .updatedAt(now)
-            .build();
-
-    DeviceResponse existing = devicesBySerialNumber.putIfAbsent(normalizedSerialNumber, response);
-    if (existing != null) {
-      log.warn("Duplicate device registration attempt for serialNumber={}", normalizedSerialNumber);
-      throw new DuplicateDeviceException(normalizedSerialNumber);
+    if (deviceRepository.findBySerialNumber(normalizedSerialNumber).isPresent()) {
+      throw duplicateDevice(normalizedSerialNumber);
     }
 
+    LocalDateTime now = now();
+    String deviceId = UUID.randomUUID().toString();
+    DeviceCertificateMetadata certificate =
+        certificateGenerator.issueCertificate(deviceId, normalizedSerialNumber);
+
+    DeviceEntity device = new DeviceEntity();
+    device.setId(deviceId);
+    device.setSerialNumber(normalizedSerialNumber);
+    device.setDeviceModel(request.deviceModel());
+    device.setFirmwareVersion(request.firmwareVersion());
+    device.setCustomerId(request.customerId());
+    device.setLocation(request.location());
+    device.setStatus(DEFAULT_STATUS);
+    device.setRegistrationStatus(DeviceRegistrationStatus.REGISTERED.name());
+    device.setOnboardingStatus(DeviceOnboardingStatus.PENDING_ACTIVATION.name());
+    device.setConnectivityStatus(DeviceConnectivityStatus.UNKNOWN.name());
+    device.setLastSeenAt(null);
+    applyCertificate(device, certificate);
+    device.setCreatedAt(now);
+    device.setUpdatedAt(now);
+
+    try {
+      // Flush now so a concurrent registration of the same serial number surfaces here
+      // (unique constraint) as a 409 rather than as a failure at commit time.
+      deviceRepository.saveAndFlush(device);
+    } catch (DataIntegrityViolationException exception) {
+      throw duplicateDevice(normalizedSerialNumber);
+    }
+
+    DeviceResponse response = toResponse(device);
     log.info(
         "Device registered successfully with serialNumber={} certificateId={}",
         normalizedSerialNumber,
@@ -112,17 +134,19 @@ public class DeviceServiceImpl implements DeviceService {
   }
 
   @Override
+  @Transactional(readOnly = true)
   public DeviceResponse getDeviceBySerialNumber(String serialNumber) {
     String normalizedSerialNumber = normalizeSerialNumber(serialNumber);
     log.debug("Looking up device with serialNumber={}", normalizedSerialNumber);
-    DeviceResponse response = devicesBySerialNumber.get(normalizedSerialNumber);
 
-    if (response == null) {
-      log.warn("Device not found for serialNumber={}", normalizedSerialNumber);
-      throw new DeviceNotFoundException(normalizedSerialNumber);
-    }
-
-    return response;
+    return deviceRepository
+        .findBySerialNumber(normalizedSerialNumber)
+        .map(this::toResponse)
+        .orElseThrow(
+            () -> {
+              log.warn("Device not found for serialNumber={}", normalizedSerialNumber);
+              return new DeviceNotFoundException(normalizedSerialNumber);
+            });
   }
 
   @Override
@@ -144,77 +168,72 @@ public class DeviceServiceImpl implements DeviceService {
     LocalDateTime heartbeatAt = utcDateTime(request.timestamp());
     log.info("Heartbeat received for serialNumber={} timestamp={}", normalizedSerialNumber, heartbeatAt);
 
-    final boolean[] accepted = {false};
-    DeviceResponse updated =
-        devicesBySerialNumber.compute(
-            normalizedSerialNumber,
-            (key, current) -> {
-              if (current == null) {
-                return null;
-              }
-              if (current.lastSeenAt() != null && heartbeatAt.isBefore(current.lastSeenAt())) {
-                return current;
-              }
-              accepted[0] = true;
-              return copyDevice(current)
-                  .firmwareVersion(
-                      StringUtils.hasText(request.firmwareVersion())
-                          ? request.firmwareVersion()
-                          : current.firmwareVersion())
-                  .status(StringUtils.hasText(request.status()) ? request.status() : current.status())
-                  .lastSeenAt(heartbeatAt)
-                  .connectivityStatus(DeviceConnectivityStatus.ONLINE.name())
-                  .updatedAt(LocalDateTime.now(clock))
-                  .build();
-            });
+    DeviceEntity device =
+        deviceRepository
+            .findBySerialNumberForUpdate(normalizedSerialNumber)
+            .orElseThrow(
+                () -> {
+                  log.warn("Heartbeat rejected for unknown serialNumber={}", normalizedSerialNumber);
+                  return new DeviceNotFoundException(normalizedSerialNumber);
+                });
 
-    if (updated == null) {
-      log.warn("Heartbeat rejected for unknown serialNumber={}", normalizedSerialNumber);
-      throw new DeviceNotFoundException(normalizedSerialNumber);
+    // Ignore out-of-order heartbeats older than the latest one already recorded.
+    boolean accepted = device.getLastSeenAt() == null || !heartbeatAt.isBefore(device.getLastSeenAt());
+    if (accepted) {
+      if (StringUtils.hasText(request.firmwareVersion())) {
+        device.setFirmwareVersion(request.firmwareVersion());
+      }
+      if (StringUtils.hasText(request.status())) {
+        device.setStatus(request.status());
+      }
+      device.setLastSeenAt(heartbeatAt);
+      device.setConnectivityStatus(DeviceConnectivityStatus.ONLINE.name());
+      device.setUpdatedAt(now());
     }
 
     return new DeviceHeartbeatResponse(
-        updated.serialNumber(), updated.lastSeenAt(), updated.connectivityStatus(), accepted[0]);
+        device.getSerialNumber(), device.getLastSeenAt(), device.getConnectivityStatus(), accepted);
   }
 
   @Override
   public int markTimedOutDevicesOffline() {
-    LocalDateTime timeoutCutoff =
-        LocalDateTime.now(clock).minus(heartbeatProperties.timeout());
-    final int[] offlineCount = {0};
+    LocalDateTime now = now();
+    LocalDateTime timeoutCutoff = now.minus(heartbeatProperties.timeout());
+    String online = DeviceConnectivityStatus.ONLINE.name();
 
-    devicesBySerialNumber.replaceAll(
-        (serialNumber, device) -> {
-          if (shouldMarkOffline(device, timeoutCutoff)) {
-            offlineCount[0]++;
-            log.info("Device heartbeat timed out for serialNumber={}", serialNumber);
-            return copyDevice(device)
-                .connectivityStatus(DeviceConnectivityStatus.OFFLINE.name())
-                .updatedAt(LocalDateTime.now(clock))
-                .build();
-          }
-          return device;
-        });
+    List<String> timedOut = deviceRepository.findSerialNumbersLastSeenBefore(online, timeoutCutoff);
+    if (timedOut.isEmpty()) {
+      return 0;
+    }
+    timedOut.forEach(
+        serialNumber -> log.info("Device heartbeat timed out for serialNumber={}", serialNumber));
 
-    return offlineCount[0];
+    // Single conditional UPDATE: a heartbeat that lands between the query above and this
+    // statement keeps its device ONLINE because the predicate is re-evaluated per row.
+    return deviceRepository.updateConnectivityForDevicesLastSeenBefore(
+        online, timeoutCutoff, DeviceConnectivityStatus.OFFLINE.name(), now);
   }
 
   @Override
   public DeviceInventoryResponse getDevices(DeviceInventoryQuery query) {
-    List<DeviceResponse> filtered = filteredDevices(query);
+    markTimedOutDevicesOffline();
     int page = normalizedPage(query.page());
     int size = normalizedSize(query.size());
-    int fromIndex = Math.min(page * size, filtered.size());
-    int toIndex = Math.min(fromIndex + size, filtered.size());
-    List<DeviceResponse> items = filtered.subList(fromIndex, toIndex);
-    int totalPages = filtered.isEmpty() ? 0 : (int) Math.ceil((double) filtered.size() / size);
+    Page<DeviceEntity> result =
+        deviceRepository.findAll(inventoryFilter(query), PageRequest.of(page, size, INVENTORY_SORT));
+    List<DeviceResponse> items = result.getContent().stream().map(this::toResponse).toList();
 
-    return new DeviceInventoryResponse(items, page, size, filtered.size(), totalPages);
+    return new DeviceInventoryResponse(
+        items, page, size, result.getTotalElements(), result.getTotalPages());
   }
 
   @Override
   public String exportDevicesCsv(DeviceInventoryQuery query) {
-    List<DeviceResponse> filtered = filteredDevices(query);
+    markTimedOutDevicesOffline();
+    List<DeviceResponse> filtered =
+        deviceRepository.findAll(inventoryFilter(query), INVENTORY_SORT).stream()
+            .map(this::toResponse)
+            .toList();
     StringBuilder csv = new StringBuilder(String.join(",", CSV_HEADERS)).append('\n');
 
     for (DeviceResponse device : filtered) {
@@ -242,23 +261,34 @@ public class DeviceServiceImpl implements DeviceService {
     return serialNumber == null ? "" : serialNumber.trim().toUpperCase(Locale.ROOT);
   }
 
-  private List<DeviceResponse> filteredDevices(DeviceInventoryQuery query) {
-    markTimedOutDevicesOffline();
+  /**
+   * Inventory filters, evaluated in the database: serial number is a substring match
+   * (serials are stored upper-cased), firmware version and status are case-insensitive
+   * exact matches.
+   */
+  private Specification<DeviceEntity> inventoryFilter(DeviceInventoryQuery query) {
     String serialNumber = normalizeSerialNumber(query.serialNumber());
     String firmwareVersion = normalizedFilter(query.firmwareVersion());
     String status = normalizedFilter(query.status());
 
-    return devicesBySerialNumber.values().stream()
-        .filter(device -> serialNumber.isBlank() || device.serialNumber().contains(serialNumber))
-        .filter(
-            device ->
-                firmwareVersion.isBlank()
-                    || normalizedFilter(device.firmwareVersion()).equals(firmwareVersion))
-        .filter(device -> status.isBlank() || normalizedFilter(device.status()).equals(status))
-        .sorted(
-            Comparator.comparing(DeviceResponse::createdAt, Comparator.nullsLast(Comparator.reverseOrder()))
-                .thenComparing(DeviceResponse::serialNumber))
-        .toList();
+    return (root, criteriaQuery, cb) -> {
+      List<Predicate> predicates = new ArrayList<>();
+      if (!serialNumber.isBlank()) {
+        predicates.add(
+            cb.like(root.get("serialNumber"), "%" + escapeLikePattern(serialNumber) + "%", '\\'));
+      }
+      if (!firmwareVersion.isBlank()) {
+        predicates.add(cb.equal(cb.upper(cb.trim(root.get("firmwareVersion"))), firmwareVersion));
+      }
+      if (!status.isBlank()) {
+        predicates.add(cb.equal(cb.upper(cb.trim(root.get("status"))), status));
+      }
+      return cb.and(predicates.toArray(Predicate[]::new));
+    };
+  }
+
+  private static String escapeLikePattern(String value) {
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
   }
 
   private List<DeviceHealthIndicatorResponse> healthIndicators(DeviceResponse device) {
@@ -357,32 +387,68 @@ public class DeviceServiceImpl implements DeviceService {
         device.updatedAt());
   }
 
-  private boolean shouldMarkOffline(DeviceResponse device, LocalDateTime timeoutCutoff) {
-    return device.lastSeenAt() != null
-        && device.lastSeenAt().isBefore(timeoutCutoff)
-        && DeviceConnectivityStatus.ONLINE.name().equals(device.connectivityStatus());
-  }
-
   private LocalDateTime utcDateTime(Instant instant) {
-    return LocalDateTime.ofInstant(instant, ZoneOffset.UTC);
+    return databasePrecision(LocalDateTime.ofInstant(instant, ZoneOffset.UTC));
   }
 
-  private DeviceResponse.DeviceResponseBuilder copyDevice(DeviceResponse device) {
+  private DeviceResponse toResponse(DeviceEntity device) {
     return DeviceResponse.builder()
-        .id(device.id())
-        .serialNumber(device.serialNumber())
-        .deviceModel(device.deviceModel())
-        .firmwareVersion(device.firmwareVersion())
-        .customerId(device.customerId())
-        .location(device.location())
-        .status(device.status())
-        .registrationStatus(device.registrationStatus())
-        .onboardingStatus(device.onboardingStatus())
-        .certificate(device.certificate())
-        .lastSeenAt(device.lastSeenAt())
-        .connectivityStatus(device.connectivityStatus())
-        .createdAt(device.createdAt())
-        .updatedAt(device.updatedAt());
+        .id(device.getId())
+        .serialNumber(device.getSerialNumber())
+        .deviceModel(device.getDeviceModel())
+        .firmwareVersion(device.getFirmwareVersion())
+        .customerId(device.getCustomerId())
+        .location(device.getLocation())
+        .status(device.getStatus())
+        .registrationStatus(device.getRegistrationStatus())
+        .onboardingStatus(device.getOnboardingStatus())
+        .certificate(certificateOf(device))
+        .lastSeenAt(device.getLastSeenAt())
+        .connectivityStatus(device.getConnectivityStatus())
+        .createdAt(device.getCreatedAt())
+        .updatedAt(device.getUpdatedAt())
+        .build();
+  }
+
+  private DeviceCertificateMetadata certificateOf(DeviceEntity device) {
+    if (device.getCertificateId() == null) {
+      return null;
+    }
+    return DeviceCertificateMetadata.builder()
+        .certificateId(device.getCertificateId())
+        .issuerId(device.getCertificateIssuerId())
+        .issuerName(device.getCertificateIssuerName())
+        .subject(device.getCertificateSubject())
+        .fingerprintSha256(device.getCertificateFingerprintSha256())
+        .issuedAt(device.getCertificateIssuedAt())
+        .expiresAt(device.getCertificateExpiresAt())
+        .status(device.getCertificateStatus())
+        .build();
+  }
+
+  private void applyCertificate(DeviceEntity device, DeviceCertificateMetadata certificate) {
+    device.setCertificateId(certificate.certificateId());
+    device.setCertificateIssuerId(certificate.issuerId());
+    device.setCertificateIssuerName(certificate.issuerName());
+    device.setCertificateSubject(certificate.subject());
+    device.setCertificateFingerprintSha256(certificate.fingerprintSha256());
+    device.setCertificateIssuedAt(databasePrecision(certificate.issuedAt()));
+    device.setCertificateExpiresAt(databasePrecision(certificate.expiresAt()));
+    device.setCertificateStatus(certificate.status());
+  }
+
+  private DuplicateDeviceException duplicateDevice(String serialNumber) {
+    log.warn("Duplicate device registration attempt for serialNumber={}", serialNumber);
+    return new DuplicateDeviceException(serialNumber);
+  }
+
+  /** Current time at the precision Postgres stores, so responses match later reads. */
+  private LocalDateTime now() {
+    return databasePrecision(LocalDateTime.now(clock));
+  }
+
+  private static LocalDateTime databasePrecision(LocalDateTime value) {
+    return value == null ? null : value.truncatedTo(ChronoUnit.MICROS);
   }
 
   private String normalizedFilter(String value) {

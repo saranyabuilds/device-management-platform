@@ -1,6 +1,23 @@
 spring:
   application:
     name: device-api
+  datasource:
+    url: ${POSTGRES_URL:jdbc:postgresql://localhost:5432/device_management}
+    username: ${POSTGRES_USER:dmp_user}
+    password: ${POSTGRES_PASSWORD:dmp_password}
+  jpa:
+    open-in-view: false
+    hibernate:
+      # Schema is owned by Flyway migrations (src/main/resources/db/migration).
+      ddl-auto: validate
+    properties:
+      hibernate:
+        default_schema: device_api
+  flyway:
+    # Dedicated schema so device-api tables never collide with other services
+    # sharing the same Postgres database.
+    schemas: device_api
+    default-schema: device_api
   security:
     oauth2:
       client:
