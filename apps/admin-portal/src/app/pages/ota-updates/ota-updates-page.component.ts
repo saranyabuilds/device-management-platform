@@ -1,8 +1,9 @@
-import { AsyncPipe, NgForOf, NgIf } from '@angular/common';
-import { Component, OnInit } from '@angular/core';
+import { DatePipe, NgForOf, NgIf } from '@angular/common';
+import { ChangeDetectorRef, Component, inject, OnInit } from '@angular/core';
 import { Router, RouterLink } from '@angular/router';
 import { ApiService } from '../../core/http/api.service';
 import { MaterialModule } from '../../shared/material/material.module';
+import { CAMPAIGN_STATUS_LABELS } from './campaign-labels';
 
 interface CampaignSummary {
   id: string;
@@ -13,7 +14,7 @@ interface CampaignSummary {
 }
 
 @Component({
-  imports: [AsyncPipe, MaterialModule, NgIf, NgForOf, RouterLink],
+  imports: [DatePipe, MaterialModule, NgIf, NgForOf, RouterLink],
   selector: 'app-ota-updates-page',
   template: `
     <section class="page-header">
@@ -50,15 +51,19 @@ interface CampaignSummary {
               <th>Campaign</th>
               <th>Status</th>
               <th>Firmware</th>
-              <th>Scheduled start</th>
+              <th>Start time</th>
             </tr>
           </thead>
           <tbody>
             <tr *ngFor="let campaign of campaigns">
-              <td><a [routerLink]="['/ota-updates', campaign.id]">{{ campaign.name }}</a></td>
-              <td>{{ campaign.status }}</td>
-              <td>{{ campaign.firmwareId }}</td>
-              <td>{{ campaign.scheduleAt || 'Immediate' }}</td>
+              <td>
+                <a [routerLink]="['/ota-updates', campaign.id]">{{ campaign.name }}</a>
+              </td>
+              <td>{{ statusLabel(campaign.status) }}</td>
+              <td>{{ firmwareNames[campaign.firmwareId] || campaign.firmwareId }}</td>
+              <td>
+                {{ campaign.scheduleAt ? (campaign.scheduleAt | date: 'medium') : 'Not set' }}
+              </td>
             </tr>
           </tbody>
         </table>
@@ -103,13 +108,33 @@ interface CampaignSummary {
 })
 export class OtaUpdatesPageComponent implements OnInit {
   campaigns: CampaignSummary[] = [];
+  firmwareNames: Record<string, string> = {};
+  // The portal runs without Zone.js: after async updates, tell Angular to re-render.
+  private cdr = inject(ChangeDetectorRef);
   loading = false;
   error = false;
 
-  constructor(private api: ApiService, private router: Router) {}
+  constructor(
+    private api: ApiService,
+    private router: Router,
+  ) {}
 
   ngOnInit(): void {
     this.loadCampaigns();
+    this.api
+      .getFirmwareCatalog<Array<{ id: string; modelId: string; version: string }>>()
+      .subscribe({
+        next: (catalog) => {
+          this.firmwareNames = Object.fromEntries(
+            catalog.map((fw) => [fw.id, `${fw.modelId} v${fw.version}`]),
+          );
+          this.cdr.markForCheck();
+        },
+      });
+  }
+
+  statusLabel(status: string): string {
+    return CAMPAIGN_STATUS_LABELS[status] ?? status;
   }
 
   loadCampaigns(): void {
@@ -119,10 +144,12 @@ export class OtaUpdatesPageComponent implements OnInit {
       next: (campaigns) => {
         this.campaigns = campaigns;
         this.loading = false;
+        this.cdr.markForCheck();
       },
       error: () => {
         this.error = true;
         this.loading = false;
+        this.cdr.markForCheck();
       },
     });
   }
