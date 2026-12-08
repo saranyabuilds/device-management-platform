@@ -7,11 +7,14 @@ export class CryptoService {
   private privateKey: string;
   private publicKey: string;
   private publicKeyId: string;
+  /** Every public key this service has signed with, so older firmware still verifies after rotation. */
+  private readonly publicKeys = new Map<string, string>();
 
   constructor() {
     this.privateKey = process.env.FIRMWARE_SIGNING_PRIVATE_KEY || this.generateTestPrivateKey();
     this.publicKey = process.env.FIRMWARE_SIGNING_PUBLIC_KEY || this.generateTestPublicKey();
     this.publicKeyId = process.env.FIRMWARE_SIGNING_PUBLIC_KEY_ID || 'prod-key-2026-06';
+    this.publicKeys.set(this.publicKeyId, this.publicKey);
   }
 
   /**
@@ -40,13 +43,19 @@ export class CryptoService {
   }
 
   /**
-   * Verify firmware signature
+   * Verify firmware signature. Pass the key ID the firmware was signed with; without one, the
+   * current key is used.
    */
-  verifyFirmware(buffer: Buffer, signatureBase64: string): boolean {
+  verifyFirmware(buffer: Buffer, signatureBase64: string, publicKeyId?: string): boolean {
+    const publicKey = publicKeyId ? this.publicKeys.get(publicKeyId) : this.publicKey;
+    if (!publicKey) {
+      this.logger.warn(`Unknown signing key ${publicKeyId}; cannot verify firmware signature`);
+      return false;
+    }
     try {
       const verify = createVerify('sha256');
       verify.update(buffer);
-      return verify.verify(this.publicKey, signatureBase64, 'base64');
+      return verify.verify(publicKey, signatureBase64, 'base64');
     } catch (error) {
       this.logger.error(`Failed to verify firmware signature: ${error}`);
       return false;
@@ -63,6 +72,7 @@ export class CryptoService {
     this.privateKey = keyPair.privateKey;
     this.publicKey = keyPair.publicKey;
     this.publicKeyId = `firmware-key-${randomUUID().slice(0, 8)}-${Date.now()}`;
+    this.publicKeys.set(this.publicKeyId, this.publicKey);
     this.logger.warn(
       `Firmware signing key rotated by ${actor}: ${previousKeyId} -> ${this.publicKeyId}`,
     );
@@ -71,6 +81,15 @@ export class CryptoService {
 
   getSigningKeyInfo(): { publicKeyId: string; algorithm: 'RSA-2048' } {
     return { publicKeyId: this.publicKeyId, algorithm: 'RSA-2048' };
+  }
+
+  /** Public keys only (safe to publish): what devices use to check firmware signatures. */
+  getPublicKeys(): { publicKeyId: string; publicKey: string; current: boolean }[] {
+    return Array.from(this.publicKeys.entries()).map(([publicKeyId, publicKey]) => ({
+      publicKeyId,
+      publicKey,
+      current: publicKeyId === this.publicKeyId,
+    }));
   }
 
   private generateTestPrivateKey(): string {

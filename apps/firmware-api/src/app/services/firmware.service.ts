@@ -277,7 +277,11 @@ export class FirmwareService implements OnModuleInit {
     }
 
     // Verify signature
-    const isSignatureValid = this.cryptoService.verifyFirmware(buffer, firmware.signatureBase64);
+    const isSignatureValid = this.cryptoService.verifyFirmware(
+      buffer,
+      firmware.signatureBase64,
+      firmware.publicKeyId,
+    );
     if (!isSignatureValid) {
       this.logger.warn(`Signature verification failed for firmware ${firmwareId}`);
       return false;

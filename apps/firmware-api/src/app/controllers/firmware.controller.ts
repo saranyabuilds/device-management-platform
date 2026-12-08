@@ -86,6 +86,15 @@ export class FirmwareController {
   }
 
   /**
+   * GET /api/v1/firmware/signing-key/public-keys
+   * Public keys (current and retired) that devices use to verify firmware signatures
+   */
+  @Get('signing-key/public-keys')
+  getPublicKeys() {
+    return this.cryptoService.getPublicKeys();
+  }
+
+  /**
    * POST /api/v1/firmware/signing-key/rotate
    * Rotate signing key
    */
