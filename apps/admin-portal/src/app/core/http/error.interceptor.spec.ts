@@ -1,6 +1,7 @@
 import { provideHttpClient, withInterceptors } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
+import { of, throwError } from 'rxjs';
 import { ApiService } from './api.service';
 import { apiErrorInterceptor } from './error.interceptor';
 import { AuthService } from '../auth/auth.service';
@@ -9,6 +10,7 @@ import { NotificationService } from '../notifications/notification.service';
 describe('apiErrorInterceptor', () => {
   const authService = {
     logout: jest.fn(),
+    refreshSession: jest.fn(),
   };
   const notifications = {
     showError: jest.fn(),
@@ -19,6 +21,7 @@ describe('apiErrorInterceptor', () => {
 
   beforeEach(() => {
     authService.logout.mockReset();
+    authService.refreshSession.mockReset();
     notifications.showError.mockReset();
 
     TestBed.configureTestingModule({
@@ -55,7 +58,29 @@ describe('apiErrorInterceptor', () => {
       .flush({ message: 'failed' }, { status: 500, statusText: 'Server Error' });
   });
 
-  it('should logout on unauthorized errors', (done) => {
+  it('should renew an expired session and retry the request', (done) => {
+    authService.refreshSession.mockReturnValue(of('new-access-token'));
+
+    apiService.get<{ items: unknown[] }>('devices').subscribe({
+      next: (body) => {
+        expect(body).toEqual({ items: [] });
+        expect(authService.logout).not.toHaveBeenCalled();
+        expect(notifications.showError).not.toHaveBeenCalled();
+        done();
+      },
+    });
+
+    httpTesting
+      .expectOne('/api/v1/devices')
+      .flush({ message: 'expired' }, { status: 401, statusText: 'Unauthorized' });
+    const retry = httpTesting.expectOne('/api/v1/devices');
+    expect(retry.request.headers.get('Authorization')).toBe('Bearer new-access-token');
+    retry.flush({ items: [] });
+  });
+
+  it('should logout when the session cannot be renewed', (done) => {
+    authService.refreshSession.mockReturnValue(throwError(() => new Error('refresh refused')));
+
     apiService.get('devices').subscribe({
       error: () => {
         expect(notifications.showError).toHaveBeenCalledWith(
