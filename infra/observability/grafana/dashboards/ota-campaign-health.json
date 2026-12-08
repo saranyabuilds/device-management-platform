@@ -12,9 +12,12 @@
       "gridPos": { "h": 8, "w": 8, "x": 0, "y": 0 },
       "id": 1,
       "targets": [
-        { "expr": "sum(mosquitto_messages_received)", "legendFormat": "MQTT messages received" }
+        {
+          "expr": "sum(broker_load_messages_received_1min)",
+          "legendFormat": "MQTT messages per minute"
+        }
       ],
-      "title": "MQTT Messages Received",
+      "title": "MQTT Messages Received (per minute)",
       "type": "timeseries"
     },
     {
@@ -22,7 +25,9 @@
       "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
       "gridPos": { "h": 8, "w": 8, "x": 8, "y": 0 },
       "id": 2,
-      "targets": [{ "expr": "sum(mosquitto_subscriptions)", "legendFormat": "MQTT subscriptions" }],
+      "targets": [
+        { "expr": "sum(broker_subscriptions_count)", "legendFormat": "MQTT subscriptions" }
+      ],
       "title": "MQTT Subscriptions",
       "type": "stat"
     },
@@ -32,7 +37,7 @@
       "gridPos": { "h": 8, "w": 8, "x": 16, "y": 0 },
       "id": 3,
       "targets": [
-        { "expr": "sum(mosquitto_connections)", "legendFormat": "Connected MQTT clients" }
+        { "expr": "sum(broker_clients_connected)", "legendFormat": "Connected MQTT clients" }
       ],
       "title": "MQTT Connections",
       "type": "stat"
