@@ -1,4 +1,4 @@
-import { Component, inject, OnDestroy, OnInit } from '@angular/core';
+import { ChangeDetectorRef, Component, inject, OnDestroy, OnInit } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { ApiService } from '../../core/http/api.service';
 import { MaterialModule } from '../../shared/material/material.module';
@@ -30,7 +30,7 @@ import { MaterialModule } from '../../shared/material/material.module';
         @if (firmwareDistribution.length) {
           @for (item of firmwareDistribution; track item.name) {
             <div class="distribution-row">
-              <span>{{ item.name }}</span
+              <span>{{ item.name === 'unknown' ? 'Unknown' : 'v' + item.name }}</span
               ><strong>{{ item.count }}</strong>
             </div>
           }
@@ -55,14 +55,14 @@ import { MaterialModule } from '../../shared/material/material.module';
 
       <article class="surface-panel recent-panel">
         <h2>Recent telemetry</h2>
-        @if (summary?.recentTelemetry?.length) {
-          @for (record of summary!.recentTelemetry; track record.id) {
+        @if (recentReadings.length) {
+          @for (record of recentReadings; track record.id) {
             <div class="telemetry-row">
               <strong>{{ record.deviceId }}</strong>
               <span>Battery {{ record.battery ?? '-' }}%</span>
               <span>CPU {{ record.cpuUsagePercent ?? '-' }}%</span>
               <span>Temp {{ record.temperatureCelsius ?? '-' }}C</span>
-              <time>{{ record.timestamp }}</time>
+              <time>{{ record.timestamp | date: 'mediumTime' }}</time>
             </div>
           }
         } @else {
@@ -123,6 +123,8 @@ import { MaterialModule } from '../../shared/material/material.module';
 })
 export class DashboardPageComponent implements OnInit, OnDestroy {
   private api = inject(ApiService);
+  // The portal runs without Zone.js: after each refresh, tell Angular to re-render.
+  private cdr = inject(ChangeDetectorRef);
   private timer: ReturnType<typeof setInterval> | null = null;
 
   summary: {
@@ -141,6 +143,8 @@ export class DashboardPageComponent implements OnInit, OnDestroy {
   } | null = null;
 
   firmwareDistribution: Array<{ name: string; count: number }> = [];
+  /** Latest sensor readings (heartbeats carry no readings, so they are left out). */
+  recentReadings: NonNullable<typeof this.summary>['recentTelemetry'] = [];
 
   ngOnInit(): void {
     this.loadSummary();
@@ -157,6 +161,10 @@ export class DashboardPageComponent implements OnInit, OnDestroy {
       this.firmwareDistribution = Object.entries(data?.firmwareDistribution ?? {})
         .map(([name, count]) => ({ name, count }))
         .sort((a, b) => b.count - a.count);
+      this.recentReadings = (data?.recentTelemetry ?? [])
+        .filter((record) => record.battery !== undefined || record.temperatureCelsius !== undefined)
+        .slice(0, 12);
+      this.cdr.markForCheck();
     });
   }
 }
