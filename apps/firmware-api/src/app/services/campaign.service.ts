@@ -1,4 +1,10 @@
-import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  Logger,
+  OnModuleDestroy,
+  OnModuleInit,
+} from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import {
   CampaignStatus,
@@ -6,6 +12,7 @@ import {
   CampaignTargetRule,
   CreateCampaignRequest,
   RetryDevicesRequest,
+  SemanticVersion,
   UpdateCampaignRequest,
   CampaignDeviceStatus,
 } from '@device-management-platform/firmware-domain';
@@ -22,6 +29,8 @@ interface DeviceStatus {
   retryCount: number;
   previousFirmwareId?: string;
   previousFirmwareVersion?: string;
+  /** Firmware version the device reports now, as far as this campaign knows. */
+  firmwareVersion?: string;
   rollbackRequestedAt?: string;
   rollbackCompletedAt?: string;
   rollbackStatus?: 'PENDING' | 'SUCCESS' | 'FAILED';
@@ -37,6 +46,8 @@ interface CampaignAuditEntry {
   eventType:
     | 'CREATED'
     | 'STARTED'
+    | 'STAGE_STARTED'
+    | 'STAGE_COMPLETED'
     | 'PAUSED'
     | 'RESUMED'
     | 'COMPLETED'
@@ -69,7 +80,21 @@ interface StoredCampaign {
   deviceStatuses: Map<string, DeviceStatus>;
   auditEntries: CampaignAuditEntry[];
   totalDevices: number;
+  /** Index of the stage waiting for an operator to click Resume (manual stage gate). */
+  awaitingStageIndex?: number;
 }
+
+const DONE_STATUSES = new Set<CampaignDeviceStatus>([
+  CampaignDeviceStatus.Success,
+  CampaignDeviceStatus.Failed,
+  CampaignDeviceStatus.PermanentlyFailed,
+  CampaignDeviceStatus.Excluded,
+]);
+
+const FAILED_STATUSES = new Set<CampaignDeviceStatus>([
+  CampaignDeviceStatus.Failed,
+  CampaignDeviceStatus.PermanentlyFailed,
+]);
 
 @Injectable()
 export class CampaignService implements OnModuleInit, OnModuleDestroy {
@@ -92,6 +117,7 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
         downloadedAt: payload.downloadedAt ? String(payload.downloadedAt) : undefined,
         installedAt: payload.installedAt ? String(payload.installedAt) : undefined,
         errorMessage: payload.errorMessage ? String(payload.errorMessage) : undefined,
+        firmwareVersion: payload.firmwareVersion ? String(payload.firmwareVersion) : undefined,
       });
     });
     await this.campaignRepositoryService.initialize();
@@ -126,6 +152,22 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
+  private audit(
+    campaign: StoredCampaign,
+    eventType: CampaignAuditEntry['eventType'],
+    details: Record<string, unknown>,
+    actor = 'system',
+  ): void {
+    campaign.auditEntries.push({
+      id: randomUUID(),
+      campaignId: campaign.id,
+      eventType,
+      actor,
+      timestamp: new Date().toISOString(),
+      details,
+    });
+  }
+
   async createCampaign(request: CreateCampaignRequest): Promise<StoredCampaign> {
     const firmware = await this.firmwareService.getFirmware(request.firmwareId);
     if (!firmware) {
@@ -153,6 +195,7 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
       auditEntries: [],
       totalDevices: 0,
     };
+    this.audit(campaign, 'CREATED', { firmwareId: firmware.id, version: firmware.version });
 
     this.campaigns.set(campaign.id, campaign);
     await this.persistCampaign(campaign);
@@ -220,12 +263,17 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
     }
     campaign.status = CampaignStatus.Paused;
     campaign.pausedAt = new Date().toISOString();
-    campaign.updatedAt = new Date().toISOString();
+    campaign.updatedAt = campaign.pausedAt;
+    campaign.metadata = { ...campaign.metadata, pauseReason: 'Paused by an operator' };
+    this.audit(campaign, 'PAUSED', { manual: true });
     this.campaigns.set(id, campaign);
     await this.persistCampaign(campaign);
     return campaign;
   }
 
+  /**
+   * Resume a paused campaign. If it was waiting at a manual stage gate, the next stage starts now.
+   */
   async resumeCampaign(id: string): Promise<StoredCampaign> {
     const campaign = this.campaigns.get(id);
     if (!campaign) {
@@ -236,11 +284,27 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
     }
     campaign.status = CampaignStatus.Active;
     campaign.updatedAt = new Date().toISOString();
+    campaign.metadata = { ...campaign.metadata, pauseReason: null, autoRollbackTriggered: false };
+    this.audit(campaign, 'RESUMED', {});
+
+    if (campaign.awaitingStageIndex !== undefined) {
+      const nextIndex = campaign.awaitingStageIndex;
+      campaign.awaitingStageIndex = undefined;
+      await this.startStage(campaign, nextIndex);
+    } else {
+      await this.checkStageProgression(campaign);
+      this.checkCampaignCompletion(campaign);
+    }
+
     this.campaigns.set(id, campaign);
     await this.persistCampaign(campaign);
     return campaign;
   }
 
+  /**
+   * Start the rollout: find matching devices, split them across the stages and send the update to
+   * the first stage only. Later stages start as earlier ones finish.
+   */
   async triggerCampaign(id: string): Promise<StoredCampaign> {
     const campaign = this.campaigns.get(id);
     if (!campaign) {
@@ -255,73 +319,121 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
       );
     }
 
-    // Get devices matching campaign rules
     const matchingDevices = await this.deviceRegistryService.searchDevices(campaign.targetRules);
+    const deviceIds = matchingDevices
+      .map((device) => String(device.id ?? device.serialNumber ?? ''))
+      .filter(Boolean)
+      .sort();
+    const versions = new Map(
+      matchingDevices.map((device) => [
+        String(device.id ?? device.serialNumber ?? ''),
+        String(device.firmwareVersion ?? device.version ?? ''),
+      ]),
+    );
 
-    // Initialize device statuses
-    const firstStageId = campaign.stages.length > 0 ? campaign.stages[0].id : 'stage-0';
+    if (campaign.stages.length === 0) {
+      campaign.stages = [
+        {
+          id: randomUUID(),
+          stageNumber: 1,
+          stageName: 'All devices',
+          devicePercentage: 100,
+          pauseCondition: 'none',
+          waitDurationSeconds: 0,
+        },
+      ];
+    }
 
-    for (const device of matchingDevices) {
-      const deviceStatus: DeviceStatus = {
-        deviceId: String(device.id ?? device.serialNumber ?? ''),
-        status: CampaignDeviceStatus.Scheduled,
-        currentStageId: firstStageId,
+    const stageForDevice = assignStages(deviceIds, campaign.stages);
+    for (const deviceId of deviceIds) {
+      campaign.deviceStatuses.set(deviceId, {
+        deviceId,
+        status: CampaignDeviceStatus.Pending,
+        currentStageId: stageForDevice.get(deviceId) ?? campaign.stages[0].id,
         stageAttempts: 0,
         retryCount: 0,
-        previousFirmwareVersion: String(device.firmwareVersion ?? device.version ?? ''),
+        previousFirmwareVersion: versions.get(deviceId),
+        firmwareVersion: versions.get(deviceId),
         lastUpdated: new Date().toISOString(),
-      };
-      campaign.deviceStatuses.set(deviceStatus.deviceId, deviceStatus);
+      });
     }
 
-    campaign.totalDevices = matchingDevices.length;
-    this.logger.log(`Campaign ${id} targets ${campaign.totalDevices} devices`);
-
-    // Publish OTA commands to devices
-    const firmware = await this.firmwareService.getFirmware(campaign.firmwareId);
-    if (firmware) {
-      const downloadUrlResponse = await this.firmwareService.getDownloadUrl(
-        campaign.firmwareId,
-        'system',
-      );
-      const otaCommand = {
-        campaignId: id,
-        firmwareId: campaign.firmwareId,
-        modelId: firmware.modelId,
-        version: firmware.version,
-        downloadUrl: downloadUrlResponse.url,
-        expiresAt: downloadUrlResponse.expiresAt,
-        sha256Checksum: firmware.sha256Checksum,
-        signatureAlgorithm: firmware.signatureAlgorithm,
-        signature: firmware.signatureBase64,
-        stages: campaign.stages,
-      };
-
-      // Publish to MQTT for each device
-      for (const device of matchingDevices) {
-        const deviceId = String(device.id ?? device.serialNumber ?? '');
-        const topic = `devices/${deviceId}/ota/update`;
-
-        try {
-          await this.mqttPublisher.publishCommand(topic, otaCommand);
-          this.logger.debug(`Published OTA command to device ${deviceId}`);
-        } catch (error) {
-          this.logger.error(`Failed to publish OTA command to device ${deviceId}: ${error}`);
-          const status = campaign.deviceStatuses.get(deviceId);
-          if (status) {
-            status.status = CampaignDeviceStatus.Failed;
-            status.errorMessage = `Failed to publish OTA command: ${error}`;
-            status.lastUpdated = new Date().toISOString();
-          }
-        }
-      }
-    }
-
+    campaign.totalDevices = deviceIds.length;
     campaign.status = CampaignStatus.Active;
     campaign.updatedAt = new Date().toISOString();
+    this.audit(campaign, 'STARTED', { targetDevices: deviceIds.length });
+    this.logger.log(`Campaign ${id} targets ${campaign.totalDevices} devices`);
+
+    await this.startStage(campaign, 0);
+
     this.campaigns.set(id, campaign);
     await this.persistCampaign(campaign);
     return campaign;
+  }
+
+  private async startStage(campaign: StoredCampaign, index: number): Promise<void> {
+    const stage = campaign.stages[index];
+    if (!stage) return;
+    stage.startedAt = new Date();
+    const deviceIds = Array.from(campaign.deviceStatuses.values())
+      .filter((status) => status.currentStageId === stage.id)
+      .map((status) => status.deviceId);
+    this.audit(campaign, 'STAGE_STARTED', {
+      stage: stage.stageName,
+      stageNumber: stage.stageNumber,
+      devices: deviceIds.length,
+    });
+    this.logger.log(
+      `Campaign ${campaign.id}: stage "${stage.stageName}" started with ${deviceIds.length} devices`,
+    );
+    await this.dispatchUpdate(campaign, deviceIds);
+    // A stage with no devices is finished as soon as it starts.
+    if (deviceIds.length === 0) await this.checkStageProgression(campaign);
+  }
+
+  private async buildOtaCommand(
+    campaign: StoredCampaign,
+    firmwareId: string,
+    extra: Record<string, unknown> = {},
+  ): Promise<Record<string, unknown>> {
+    const firmware = await this.firmwareService.getFirmware(firmwareId);
+    const downloadUrl = await this.firmwareService.getDownloadUrl(firmwareId, 'system');
+    return {
+      campaignId: campaign.id,
+      firmwareId,
+      modelId: firmware.modelId,
+      version: firmware.version,
+      downloadUrl: downloadUrl.url,
+      expiresAt: downloadUrl.expiresAt,
+      sha256Checksum: firmware.sha256Checksum,
+      signatureAlgorithm: firmware.signatureAlgorithm,
+      signature: firmware.signatureBase64,
+      publicKeyId: firmware.publicKeyId,
+      stages: campaign.stages,
+      ...extra,
+    };
+  }
+
+  /** Send the campaign's firmware to the given devices over MQTT. */
+  private async dispatchUpdate(campaign: StoredCampaign, deviceIds: string[]): Promise<void> {
+    if (deviceIds.length === 0) return;
+    const otaCommand = await this.buildOtaCommand(campaign, campaign.firmwareId);
+
+    for (const deviceId of deviceIds) {
+      const status = campaign.deviceStatuses.get(deviceId);
+      if (!status) continue;
+      status.stageAttempts += 1;
+      status.lastUpdated = new Date().toISOString();
+      try {
+        await this.mqttPublisher.publishCommand(`devices/${deviceId}/ota/update`, otaCommand);
+        status.status = CampaignDeviceStatus.Scheduled;
+        this.logger.debug(`Published OTA command to device ${deviceId}`);
+      } catch (error) {
+        this.logger.error(`Failed to publish OTA command to device ${deviceId}: ${error}`);
+        status.status = CampaignDeviceStatus.Failed;
+        status.errorMessage = `Failed to publish OTA command: ${error}`;
+      }
+    }
   }
 
   async retryFailedDevices(
@@ -342,21 +454,11 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
       .map(([deviceId]) => deviceId);
     const requestedIds = request.deviceIds?.length ? request.deviceIds : failedStatuses;
     const retriedIds: string[] = [];
+    if (requestedIds.length === 0) {
+      return { campaignId: id, retriedDeviceIds: [] };
+    }
 
-    const firmware = await this.firmwareService.getFirmware(campaign.firmwareId);
-    const downloadUrl = await this.firmwareService.getDownloadUrl(campaign.firmwareId, 'system');
-    const otaCommand = {
-      campaignId: id,
-      firmwareId: campaign.firmwareId,
-      modelId: firmware.modelId,
-      version: firmware.version,
-      downloadUrl: downloadUrl.url,
-      expiresAt: downloadUrl.expiresAt,
-      sha256Checksum: firmware.sha256Checksum,
-      signatureAlgorithm: firmware.signatureAlgorithm,
-      signature: firmware.signatureBase64,
-      stages: campaign.stages,
-    };
+    const otaCommand = await this.buildOtaCommand(campaign, campaign.firmwareId);
 
     for (const deviceId of requestedIds) {
       const status = campaign.deviceStatuses.get(deviceId);
@@ -370,6 +472,8 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
       status.retryCount += 1;
       status.stageAttempts += 1;
       status.status = CampaignDeviceStatus.Retrying;
+      status.rollbackStatus = undefined;
+      status.errorMessage = undefined;
       status.lastUpdated = new Date().toISOString();
 
       await this.mqttPublisher.publishCommand(`devices/${deviceId}/ota/update`, otaCommand);
@@ -377,18 +481,33 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
       retriedIds.push(deviceId);
     }
 
-    campaign.auditEntries.push({
-      id: randomUUID(),
-      campaignId: id,
-      eventType: 'DEVICE_RETRIED',
-      actor: 'system',
-      timestamp: new Date().toISOString(),
-      details: { deviceIds: retriedIds, resetRetryCounter: request.resetRetryCounter ?? false },
+    this.audit(campaign, 'DEVICE_RETRIED', {
+      deviceIds: retriedIds,
+      resetRetryCounter: request.resetRetryCounter ?? false,
     });
     campaign.updatedAt = new Date().toISOString();
     this.campaigns.set(id, campaign);
     await this.persistCampaign(campaign);
     return { campaignId: id, retriedDeviceIds: retriedIds };
+  }
+
+  /** The newest approved version of the same model that is older than the campaign's firmware. */
+  private async findPreviousFirmware(campaign: StoredCampaign) {
+    const firmware = await this.firmwareService.getFirmware(campaign.firmwareId);
+    const history = await this.firmwareService.getFirmwareHistory(firmware.modelId);
+    const current = parseVersion(firmware.version);
+    const candidates = history.filter((item) => {
+      if (item.id === firmware.id || !item.isApproved) return false;
+      const version = parseVersion(item.version);
+      return !current || !version || current.isGreaterThan(version);
+    });
+    candidates.sort((a, b) => {
+      const left = parseVersion(a.version);
+      const right = parseVersion(b.version);
+      if (!left || !right) return 0;
+      return left.isGreaterThan(right) ? -1 : right.isGreaterThan(left) ? 1 : 0;
+    });
+    return { firmware, previous: candidates[0] ?? null };
   }
 
   async rollbackFailedDevices(
@@ -398,53 +517,33 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
     const campaign = this.campaigns.get(id);
     if (!campaign) throw new Error(`Campaign not found: ${id}`);
 
-    const firmware = await this.firmwareService.getFirmware(campaign.firmwareId);
-    const history = await this.firmwareService.getFirmwareHistory(firmware.modelId);
-    const previousFirmware =
-      history.find((item) => item.id !== firmware.id && item.isApproved) ?? null;
-
+    const { firmware, previous: previousFirmware } = await this.findPreviousFirmware(campaign);
     if (!previousFirmware) {
-      throw new Error(`No previous approved firmware found for model ${firmware.modelId}`);
+      throw new BadRequestException(
+        `No earlier approved firmware for model ${firmware.modelId} to roll back to`,
+      );
     }
-
-    const downloadUrl = await this.firmwareService.getDownloadUrl(previousFirmware.id, 'system');
-    const rollbackPayload = {
-      campaignId: id,
-      rollback: true,
-      firmwareId: previousFirmware.id,
-      modelId: previousFirmware.modelId,
-      version: previousFirmware.version,
-      downloadUrl: downloadUrl.url,
-      expiresAt: downloadUrl.expiresAt,
-      sha256Checksum: previousFirmware.sha256Checksum,
-      signatureAlgorithm: previousFirmware.signatureAlgorithm,
-      signature: previousFirmware.signatureBase64,
-    };
 
     const targets = deviceIds?.length
       ? deviceIds
       : Array.from(campaign.deviceStatuses.entries())
           .filter(
             ([, status]) =>
-              status.status === CampaignDeviceStatus.Failed ||
-              status.status === CampaignDeviceStatus.PermanentlyFailed,
+              FAILED_STATUSES.has(status.status) && status.rollbackStatus !== 'SUCCESS',
           )
           .map(([deviceId]) => deviceId);
 
-    const rolledBackDeviceIds: string[] = [];
-    campaign.auditEntries.push({
-      id: randomUUID(),
-      campaignId: id,
-      eventType: 'ROLLBACK_STARTED',
-      actor: 'system',
-      timestamp: new Date().toISOString(),
-      details: {
-        rollbackDevicesDelivered: rolledBackDeviceIds,
-        previousFirmwareId: previousFirmware.id,
-        awaitingAcknowledgement: true,
-      },
+    if (targets.length === 0) {
+      this.audit(campaign, 'ROLLBACK_FAILED', { reason: 'No failed devices to roll back' });
+      await this.persistCampaign(campaign);
+      return { campaignId: id, rolledBackDeviceIds: [] };
+    }
+
+    const rollbackPayload = await this.buildOtaCommand(campaign, previousFirmware.id, {
+      rollback: true,
     });
 
+    const rolledBackDeviceIds: string[] = [];
     for (const deviceId of targets) {
       const status = campaign.deviceStatuses.get(deviceId);
       if (!status) continue;
@@ -452,21 +551,16 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
       status.previousFirmwareVersion = previousFirmware.version;
       status.rollbackRequestedAt = new Date().toISOString();
       status.rollbackStatus = 'PENDING';
-      status.status = CampaignDeviceStatus.Retrying;
-      status.errorMessage = 'Rollback requested';
       status.lastUpdated = new Date().toISOString();
 
       await this.mqttPublisher.publishCommand(`devices/${deviceId}/ota/update`, rollbackPayload);
       rolledBackDeviceIds.push(deviceId);
     }
 
-    campaign.auditEntries.push({
-      id: randomUUID(),
-      campaignId: id,
-      eventType: rolledBackDeviceIds.length ? 'ROLLBACK_COMPLETED' : 'ROLLBACK_FAILED',
-      actor: 'system',
-      timestamp: new Date().toISOString(),
-      details: { rolledBackDeviceIds, previousFirmwareId: previousFirmware.id },
+    this.audit(campaign, 'ROLLBACK_STARTED', {
+      deviceIds: rolledBackDeviceIds,
+      previousFirmwareId: previousFirmware.id,
+      previousFirmwareVersion: previousFirmware.version,
     });
     campaign.updatedAt = new Date().toISOString();
     this.campaigns.set(id, campaign);
@@ -480,7 +574,11 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
       if (campaign.status === CampaignStatus.Scheduled && campaign.scheduleAt) {
         const scheduleTime = new Date(campaign.scheduleAt);
         if (scheduleTime <= now) {
-          await this.triggerCampaign(campaign.id);
+          try {
+            await this.triggerCampaign(campaign.id);
+          } catch (error) {
+            this.logger.error(`Failed to start campaign ${campaign.id}: ${error}`);
+          }
         }
       }
     }
@@ -495,6 +593,7 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
       downloadedAt?: string;
       installedAt?: string;
       errorMessage?: string;
+      firmwareVersion?: string;
     },
   ): Promise<void> {
     const campaign = this.campaigns.get(campaignId);
@@ -509,189 +608,195 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
       return;
     }
 
-    // Update device status
-    deviceStatus.status = acknowledgment.status;
     deviceStatus.lastUpdated = new Date().toISOString();
-
-    if (acknowledgment.currentStageId) {
-      deviceStatus.currentStageId = acknowledgment.currentStageId;
-    }
-
-    if (acknowledgment.downloadedAt) {
-      deviceStatus.downloadedAt = acknowledgment.downloadedAt;
-    }
-
-    if (acknowledgment.installedAt) {
-      deviceStatus.installedAt = acknowledgment.installedAt;
-    }
-
-    if (acknowledgment.errorMessage) {
-      deviceStatus.errorMessage = acknowledgment.errorMessage;
-    }
-
     this.logger.log(
       `Device ${deviceId} acknowledged campaign ${campaignId} with status ${acknowledgment.status}`,
     );
 
+    // Acknowledgement of a rollback: the update itself stays failed; record the rollback result.
     if (deviceStatus.rollbackStatus === 'PENDING') {
+      if (acknowledgment.status === CampaignDeviceStatus.InProgress) {
+        await this.persistCampaign(campaign);
+        return;
+      }
+      const succeeded = acknowledgment.status === CampaignDeviceStatus.Success;
       deviceStatus.rollbackCompletedAt = new Date().toISOString();
-      deviceStatus.rollbackStatus =
-        acknowledgment.status === CampaignDeviceStatus.Success ? 'SUCCESS' : 'FAILED';
-      campaign.auditEntries.push({
-        id: randomUUID(),
-        campaignId,
-        eventType:
-          deviceStatus.rollbackStatus === 'SUCCESS' ? 'ROLLBACK_COMPLETED' : 'ROLLBACK_FAILED',
-        actor: 'device',
-        timestamp: deviceStatus.rollbackCompletedAt,
-        details: {
+      deviceStatus.rollbackStatus = succeeded ? 'SUCCESS' : 'FAILED';
+      if (succeeded) {
+        deviceStatus.firmwareVersion =
+          acknowledgment.firmwareVersion ?? deviceStatus.previousFirmwareVersion;
+      }
+      this.audit(
+        campaign,
+        succeeded ? 'ROLLBACK_COMPLETED' : 'ROLLBACK_FAILED',
+        {
           deviceId,
           previousFirmwareId: deviceStatus.previousFirmwareId,
           previousFirmwareVersion: deviceStatus.previousFirmwareVersion,
           errorMessage: acknowledgment.errorMessage,
         },
-      });
+        'device',
+      );
+      await this.persistCampaign(campaign);
+      return;
     }
 
-    // Check if campaign is complete
-    await this.checkCampaignCompletion(campaignId);
-    await this.checkStageProgression(campaign);
+    deviceStatus.status = acknowledgment.status;
+    if (acknowledgment.currentStageId) deviceStatus.currentStageId = acknowledgment.currentStageId;
+    if (acknowledgment.downloadedAt) deviceStatus.downloadedAt = acknowledgment.downloadedAt;
+    if (acknowledgment.installedAt) deviceStatus.installedAt = acknowledgment.installedAt;
+    if (acknowledgment.errorMessage) deviceStatus.errorMessage = acknowledgment.errorMessage;
+    if (acknowledgment.firmwareVersion) {
+      deviceStatus.firmwareVersion = acknowledgment.firmwareVersion;
+    }
+
+    // A device that fails after the automatic pause (its install was already under way) is
+    // rolled back as well.
+    if (
+      campaign.metadata?.autoRollbackTriggered === true &&
+      FAILED_STATUSES.has(deviceStatus.status)
+    ) {
+      await this.rollbackFailedDevices(campaign.id, [deviceId]).catch((error) =>
+        this.logger.warn(`Automatic rollback of ${deviceId} failed: ${error}`),
+      );
+    }
+
+    // Safety first: a failing rollout pauses before the next stage can start.
     await this.checkErrorThreshold(campaign);
+    await this.checkStageProgression(campaign);
+    this.checkCampaignCompletion(campaign);
     await this.persistCampaign(campaign);
   }
 
-  private async checkCampaignCompletion(campaignId: string): Promise<void> {
-    const campaign = this.campaigns.get(campaignId);
-    if (!campaign) return;
-
+  private checkCampaignCompletion(campaign: StoredCampaign): void {
+    if (campaign.status !== CampaignStatus.Active) return;
     const statuses = Array.from(campaign.deviceStatuses.values());
-    const completed = statuses.filter(
+    const allStagesDone = campaign.stages.every((stage) => stage.completedAt);
+    const allDevicesFinal = statuses.every(
       (s) =>
         s.status === CampaignDeviceStatus.Success ||
-        s.status === CampaignDeviceStatus.PermanentlyFailed,
+        s.status === CampaignDeviceStatus.PermanentlyFailed ||
+        s.status === CampaignDeviceStatus.Excluded,
     );
+    if (!allStagesDone || !allDevicesFinal) return;
 
-    // Campaign complete when all devices are in terminal state
-    if (completed.length === statuses.length && statuses.length > 0) {
-      campaign.status = CampaignStatus.Completed;
-      campaign.completedAt = new Date().toISOString();
-      campaign.updatedAt = new Date().toISOString();
-      this.logger.log(
-        `Campaign ${campaignId} completed. Success: ${statuses.filter((s) => s.status === CampaignDeviceStatus.Success).length}/${statuses.length}`,
-      );
-    }
+    campaign.status = CampaignStatus.Completed;
+    campaign.completedAt = new Date().toISOString();
+    campaign.updatedAt = campaign.completedAt;
+    const succeeded = statuses.filter((s) => s.status === CampaignDeviceStatus.Success).length;
+    this.audit(campaign, 'COMPLETED', { succeeded, total: statuses.length });
+    this.logger.log(`Campaign ${campaign.id} completed. Success: ${succeeded}/${statuses.length}`);
   }
 
+  /**
+   * Pause the rollout when the share of failed devices, among those sent the update so far,
+   * reaches the campaign's threshold. Optionally roll the failed devices back.
+   */
   private async checkErrorThreshold(campaign: StoredCampaign): Promise<void> {
     if (campaign.status !== CampaignStatus.Active) return;
     const threshold = Number(campaign.metadata?.pauseOnErrorRate);
     if (!Number.isFinite(threshold) || threshold <= 0) return;
 
-    const statuses = Array.from(campaign.deviceStatuses.values());
-    if (statuses.length === 0) return;
-    const failed = statuses.filter(
-      (status) =>
-        status.status === CampaignDeviceStatus.Failed ||
-        status.status === CampaignDeviceStatus.PermanentlyFailed,
-    ).length;
-    const failureRate = (failed / statuses.length) * 100;
+    const dispatched = Array.from(campaign.deviceStatuses.values()).filter(
+      (status) => status.status !== CampaignDeviceStatus.Pending,
+    );
+    if (dispatched.length === 0) return;
+    const failed = dispatched.filter((status) => FAILED_STATUSES.has(status.status)).length;
+    const failureRate = (failed / dispatched.length) * 100;
+    if (failureRate < threshold) return;
 
-    if (failureRate >= threshold) {
-      campaign.status = CampaignStatus.Paused;
-      campaign.pausedAt = new Date().toISOString();
-      campaign.updatedAt = campaign.pausedAt;
-      campaign.metadata = {
-        ...campaign.metadata,
-        pauseReason: `Error rate ${failureRate.toFixed(1)}% exceeded threshold ${threshold}%`,
-      };
-      campaign.auditEntries.push({
-        id: randomUUID(),
-        campaignId: campaign.id,
-        eventType: 'PAUSED',
-        actor: 'system',
-        timestamp: campaign.updatedAt,
-        details: { automatic: true, failureRate, threshold },
-      });
-      await this.persistCampaign(campaign);
+    campaign.status = CampaignStatus.Paused;
+    campaign.pausedAt = new Date().toISOString();
+    campaign.updatedAt = campaign.pausedAt;
+    campaign.metadata = {
+      ...campaign.metadata,
+      pauseReason:
+        `Paused automatically: ${failed} of ${dispatched.length} updated devices failed ` +
+        `(${failureRate.toFixed(0)}%), threshold is ${threshold}%`,
+    };
+    this.audit(campaign, 'PAUSED', { automatic: true, failureRate, threshold });
+    this.logger.warn(`Campaign ${campaign.id} paused: failure rate ${failureRate.toFixed(1)}%`);
+    await this.persistCampaign(campaign);
 
-      if (campaign.metadata?.autoRollback === true) {
+    if (campaign.metadata?.autoRollback === true) {
+      campaign.metadata = { ...campaign.metadata, autoRollbackTriggered: true };
+      try {
         await this.rollbackFailedDevices(campaign.id);
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        campaign.metadata = {
+          ...campaign.metadata,
+          pauseReason: `${campaign.metadata.pauseReason}. Automatic rollback not possible: ${reason}`,
+        };
+        this.logger.warn(`Automatic rollback for campaign ${campaign.id} failed: ${reason}`);
       }
     }
   }
 
+  /**
+   * When every device in the running stage has finished, start the next stage, or stop at a
+   * manual gate and wait for an operator to click Resume.
+   */
   private async checkStageProgression(campaign: StoredCampaign): Promise<void> {
-    if (campaign.status !== CampaignStatus.Active || campaign.stages.length < 2) return;
+    if (campaign.status !== CampaignStatus.Active) return;
 
-    for (let index = 0; index < campaign.stages.length - 1; index += 1) {
-      const stage = campaign.stages[index];
-      const stageDevices = Array.from(campaign.deviceStatuses.values()).filter(
-        (status) => status.currentStageId === stage.id,
-      );
-      if (stageDevices.length === 0) continue;
+    const index = campaign.stages.findIndex((stage) => stage.startedAt && !stage.completedAt);
+    if (index < 0) return;
+    const stage = campaign.stages[index];
+    const stageDevices = Array.from(campaign.deviceStatuses.values()).filter(
+      (status) => status.currentStageId === stage.id,
+    );
+    if (!stageDevices.every((status) => DONE_STATUSES.has(status.status))) return;
 
-      const terminalCount = stageDevices.filter(
-        (status) =>
-          status.status === CampaignDeviceStatus.Success ||
-          status.status === CampaignDeviceStatus.PermanentlyFailed,
-      ).length;
-      if (terminalCount !== stageDevices.length) continue;
+    stage.completedAt = new Date();
+    const succeeded = stageDevices.filter(
+      (status) => status.status === CampaignDeviceStatus.Success,
+    ).length;
+    this.audit(campaign, 'STAGE_COMPLETED', {
+      stage: stage.stageName,
+      stageNumber: stage.stageNumber,
+      succeeded,
+      devices: stageDevices.length,
+    });
 
-      const nextStage = campaign.stages[index + 1];
-      stage.completedAt = stage.completedAt ?? new Date();
-      nextStage.startedAt = nextStage.startedAt ?? new Date();
-      for (const status of stageDevices) status.currentStageId = nextStage.id;
-      campaign.updatedAt = new Date().toISOString();
-      await this.persistCampaign(campaign);
-      break;
+    const nextIndex = index + 1;
+    const nextStage = campaign.stages[nextIndex];
+    if (!nextStage) return;
+
+    if (stage.pauseCondition === 'manual') {
+      campaign.status = CampaignStatus.Paused;
+      campaign.pausedAt = new Date().toISOString();
+      campaign.awaitingStageIndex = nextIndex;
+      campaign.metadata = {
+        ...campaign.metadata,
+        pauseReason:
+          `Stage "${stage.stageName}" finished (${succeeded}/${stageDevices.length} updated). ` +
+          `Click Resume to start "${nextStage.stageName}".`,
+      };
+      this.audit(campaign, 'PAUSED', { stageGate: true, nextStage: nextStage.stageName });
+      return;
     }
+
+    await this.startStage(campaign, nextIndex);
   }
 
-  async getCampaignReport(id: string): Promise<{
-    campaignId: string;
-    name: string;
-    status: CampaignStatus;
-    totalDevices: number;
-    stats: {
-      pending: number;
-      scheduled: number;
-      inProgress: number;
-      success: number;
-      failed: number;
-      paused: number;
-      retrying: number;
-      excluded: number;
-      permanentlyFailed: number;
-    };
-    deviceStatuses: Array<{
-      deviceId: string;
-      status: CampaignDeviceStatus;
-      currentStageId: string;
-      stageAttempts: number;
-      lastUpdated: string;
-      downloadedAt?: string;
-      installedAt?: string;
-      errorMessage?: string;
-    }>;
-    successRate: number;
-    failureRate: number;
-    rollbackStats: { pending: number; success: number; failed: number };
-  } | null> {
+  async getCampaignReport(id: string) {
     const campaign = this.campaigns.get(id);
     if (!campaign) return null;
 
     const statuses = Array.from(campaign.deviceStatuses.values());
+    const count = (status: CampaignDeviceStatus, list = statuses) =>
+      list.filter((s) => s.status === status).length;
     const stats = {
-      pending: statuses.filter((s) => s.status === CampaignDeviceStatus.Pending).length,
-      scheduled: statuses.filter((s) => s.status === CampaignDeviceStatus.Scheduled).length,
-      inProgress: statuses.filter((s) => s.status === CampaignDeviceStatus.InProgress).length,
-      success: statuses.filter((s) => s.status === CampaignDeviceStatus.Success).length,
-      failed: statuses.filter((s) => s.status === CampaignDeviceStatus.Failed).length,
-      paused: statuses.filter((s) => s.status === CampaignDeviceStatus.Paused).length,
-      retrying: statuses.filter((s) => s.status === CampaignDeviceStatus.Retrying).length,
-      excluded: statuses.filter((s) => s.status === CampaignDeviceStatus.Excluded).length,
-      permanentlyFailed: statuses.filter((s) => s.status === CampaignDeviceStatus.PermanentlyFailed)
-        .length,
+      pending: count(CampaignDeviceStatus.Pending),
+      scheduled: count(CampaignDeviceStatus.Scheduled),
+      inProgress: count(CampaignDeviceStatus.InProgress),
+      success: count(CampaignDeviceStatus.Success),
+      failed: count(CampaignDeviceStatus.Failed),
+      paused: count(CampaignDeviceStatus.Paused),
+      retrying: count(CampaignDeviceStatus.Retrying),
+      excluded: count(CampaignDeviceStatus.Excluded),
+      permanentlyFailed: count(CampaignDeviceStatus.PermanentlyFailed),
     };
 
     const rollbackStats = {
@@ -707,16 +812,49 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
         ? ((stats.failed + stats.permanentlyFailed) / campaign.totalDevices) * 100
         : 0;
 
+    const stageNames = new Map(campaign.stages.map((stage) => [stage.id, stage.stageName]));
+    const stages = campaign.stages.map((stage) => {
+      const devices = statuses.filter((status) => status.currentStageId === stage.id);
+      return {
+        stageId: stage.id,
+        stageNumber: stage.stageNumber,
+        stageName: stage.stageName,
+        devicePercentage: stage.devicePercentage,
+        pauseCondition: stage.pauseCondition,
+        state: stage.completedAt ? 'COMPLETED' : stage.startedAt ? 'IN_PROGRESS' : 'WAITING',
+        startedAt: stage.startedAt,
+        completedAt: stage.completedAt,
+        devices: devices.length,
+        success: count(CampaignDeviceStatus.Success, devices),
+        failed: devices.filter((s) => FAILED_STATUSES.has(s.status)).length,
+      };
+    });
+
+    let firmwareLabel: string | undefined;
+    try {
+      const firmware = await this.firmwareService.getFirmware(campaign.firmwareId);
+      firmwareLabel = `${firmware.modelId} v${firmware.version}`;
+    } catch {
+      firmwareLabel = undefined;
+    }
+
     return {
       campaignId: id,
       name: campaign.name,
       status: campaign.status,
+      firmwareLabel,
+      pauseReason: (campaign.metadata?.pauseReason as string | null | undefined) ?? null,
       totalDevices: campaign.totalDevices,
       stats,
-      deviceStatuses: statuses,
+      stages,
+      deviceStatuses: statuses.map((status) => ({
+        ...status,
+        stageName: stageNames.get(status.currentStageId),
+      })),
       successRate,
       failureRate,
       rollbackStats,
+      auditEntries: campaign.auditEntries,
     };
   }
 
@@ -728,14 +866,7 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
     }
     campaign.status = CampaignStatus.Scheduled;
     campaign.updatedAt = new Date().toISOString();
-    campaign.auditEntries.push({
-      id: randomUUID(),
-      campaignId: id,
-      eventType: 'STARTED',
-      actor,
-      timestamp: campaign.updatedAt,
-      details: { approved: true },
-    });
+    this.audit(campaign, 'STARTED', { approved: true }, actor);
     this.campaigns.set(id, campaign);
     await this.persistCampaign(campaign);
     return campaign;
@@ -754,16 +885,39 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
     campaign.canceledAt = new Date().toISOString();
     campaign.updatedAt = campaign.canceledAt;
     campaign.metadata = { ...campaign.metadata, cancellationReason: reason ?? null };
-    campaign.auditEntries.push({
-      id: randomUUID(),
-      campaignId: id,
-      eventType: 'PAUSED',
-      actor,
-      timestamp: campaign.updatedAt,
-      details: { cancelled: true, reason: reason ?? null },
-    });
+    this.audit(campaign, 'PAUSED', { cancelled: true, reason: reason ?? null }, actor);
     this.campaigns.set(id, campaign);
     await this.persistCampaign(campaign);
     return campaign;
   }
+}
+
+function parseVersion(value: string): SemanticVersion | null {
+  try {
+    return new SemanticVersion(value);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Split devices across stages. A stage's percentage is cumulative: "Pilot 10%, Early 50%,
+ * Full 100%" updates 10% of devices, then up to 50%, then the rest. The last stage always takes
+ * whatever is left, and every stage gets at least one device while devices remain.
+ */
+export function assignStages(deviceIds: string[], stages: CampaignStage[]): Map<string, string> {
+  const assignment = new Map<string, string>();
+  const total = deviceIds.length;
+  let assigned = 0;
+  stages.forEach((stage, index) => {
+    const isLast = index === stages.length - 1;
+    const percentage = Math.min(100, Math.max(0, Number(stage.devicePercentage) || 0));
+    let upTo = isLast ? total : Math.ceil((total * percentage) / 100);
+    if (!isLast && upTo <= assigned && assigned < total) upTo = assigned + 1;
+    upTo = Math.min(total, Math.max(upTo, assigned));
+    for (; assigned < upTo; assigned += 1) {
+      assignment.set(deviceIds[assigned], stage.id);
+    }
+  });
+  return assignment;
 }

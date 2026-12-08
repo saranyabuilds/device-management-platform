@@ -1,5 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { CampaignService } from './campaign.service';
+import { assignStages, CampaignService } from './campaign.service';
 import { FirmwareService } from './firmware.service';
 import { DeviceRegistryService } from './device-registry.service';
 import { MqttPublisherService } from './mqtt-publisher.service';
@@ -297,5 +297,148 @@ describe('CampaignService', () => {
 
     const report = await service.getCampaignReport(campaign.id);
     expect(report?.rollbackStats.success).toBe(1);
+  });
+
+  describe('staged rollout', () => {
+    const firmwareV2 = {
+      id: 'fw-2',
+      modelId: 'model-1',
+      version: '2.0.0',
+      sha256Checksum: 'abc',
+      signatureBase64: 'sig',
+      signatureAlgorithm: 'RSA-2048',
+      publicKeyId: 'key-1',
+      isApproved: true,
+    };
+    const devices = Array.from({ length: 10 }, (_, i) => ({
+      id: `SN-${String(i + 1).padStart(2, '0')}`,
+      serialNumber: `SN-${String(i + 1).padStart(2, '0')}`,
+      firmwareVersion: '1.0.0',
+    }));
+
+    beforeEach(() => {
+      firmwareService.getFirmware.mockImplementation(async (id: string) =>
+        id === 'fw-1' ? { ...firmwareV2, id: 'fw-1', version: '1.0.0' } : firmwareV2,
+      );
+      firmwareService.getDownloadUrl.mockResolvedValue({
+        url: 'https://signed.example/fw.bin',
+        expiresAt: new Date('2030-01-01T00:00:00.000Z'),
+      });
+      deviceRegistryService.searchDevices.mockResolvedValue(devices);
+    });
+
+    const createStaged = (metadata: Record<string, unknown> = {}) =>
+      service.createCampaign({
+        name: 'Staged',
+        firmwareId: 'fw-2',
+        targetModelIds: ['model-1'],
+        targetRules: [],
+        totalDurationSeconds: 0,
+        metadata,
+        stages: [
+          {
+            stageNumber: 1,
+            stageName: 'Pilot',
+            devicePercentage: 20,
+            pauseCondition: 'manual',
+            waitDurationSeconds: 0,
+          },
+          {
+            stageNumber: 2,
+            stageName: 'Full',
+            devicePercentage: 100,
+            pauseCondition: 'none',
+            waitDurationSeconds: 0,
+          },
+        ],
+      });
+
+    const published = () =>
+      mqttPublisher.publishCommand.mock.calls.map(([topic]) => String(topic).split('/')[1]);
+
+    it('splits devices by cumulative percentage, last stage takes the rest', () => {
+      const stages = [
+        { id: 'a', devicePercentage: 10 },
+        { id: 'b', devicePercentage: 50 },
+        { id: 'c', devicePercentage: 60 },
+      ] as never[];
+      const ids = Array.from({ length: 10 }, (_, i) => `d${i}`);
+      const result = assignStages(ids, stages);
+      const count = (stage: string) => [...result.values()].filter((s) => s === stage).length;
+      expect([count('a'), count('b'), count('c')]).toEqual([1, 4, 5]);
+    });
+
+    it('sends the update to the pilot only, then waits at the manual gate', async () => {
+      const campaign = await createStaged();
+      await service.triggerCampaign(campaign.id);
+      expect(published()).toEqual(['SN-01', 'SN-02']);
+
+      for (const id of ['SN-01', 'SN-02']) {
+        await service.handleDeviceAcknowledgment(campaign.id, id, {
+          status: CampaignDeviceStatus.Success,
+        });
+      }
+      const paused = await service.getCampaign(campaign.id);
+      expect(paused?.status).toBe(CampaignStatus.Paused);
+      expect(String(paused?.metadata?.pauseReason)).toContain('Click Resume');
+      expect(published()).toHaveLength(2);
+
+      await service.resumeCampaign(campaign.id);
+      expect(published()).toHaveLength(10);
+
+      for (const device of devices.slice(2)) {
+        await service.handleDeviceAcknowledgment(campaign.id, device.id, {
+          status: CampaignDeviceStatus.Success,
+          firmwareVersion: '2.0.0',
+        });
+      }
+      expect((await service.getCampaign(campaign.id))?.status).toBe(CampaignStatus.Completed);
+    });
+
+    it('pauses on the failure threshold and rolls back to the previous approved version', async () => {
+      firmwareService.getFirmwareHistory.mockResolvedValue([
+        { ...firmwareV2, id: 'fw-3', version: '3.0.0' },
+        firmwareV2,
+        { ...firmwareV2, id: 'fw-1', version: '1.0.0' },
+        { ...firmwareV2, id: 'fw-0', version: '0.9.0' },
+      ]);
+      const campaign = await createStaged({ pauseOnErrorRate: 50, autoRollback: true });
+      await service.triggerCampaign(campaign.id);
+
+      await service.handleDeviceAcknowledgment(campaign.id, 'SN-01', {
+        status: CampaignDeviceStatus.Failed,
+        errorMessage: 'boot check failed',
+      });
+
+      const paused = await service.getCampaign(campaign.id);
+      expect(paused?.status).toBe(CampaignStatus.Paused);
+      expect(String(paused?.metadata?.pauseReason)).toContain('Paused automatically');
+      // Rollback goes to 1.0.0: the newest approved version older than 2.0.0.
+      expect(mqttPublisher.publishCommand).toHaveBeenLastCalledWith(
+        'devices/SN-01/ota/update',
+        expect.objectContaining({ rollback: true, firmwareId: 'fw-1' }),
+      );
+      // The later stage was never started.
+      expect(published()).not.toContain('SN-03');
+
+      await service.handleDeviceAcknowledgment(campaign.id, 'SN-01', {
+        status: CampaignDeviceStatus.Success,
+        firmwareVersion: '1.0.0',
+      });
+      // SN-02 was already installing when the campaign paused; its late failure is rolled back too.
+      await service.handleDeviceAcknowledgment(campaign.id, 'SN-02', {
+        status: CampaignDeviceStatus.Failed,
+      });
+      expect(mqttPublisher.publishCommand).toHaveBeenLastCalledWith(
+        'devices/SN-02/ota/update',
+        expect.objectContaining({ rollback: true, firmwareId: 'fw-1' }),
+      );
+
+      const report = await service.getCampaignReport(campaign.id);
+      expect(report?.rollbackStats.success).toBe(1);
+      expect(report?.deviceStatuses.find((d) => d.deviceId === 'SN-01')?.status).toBe(
+        CampaignDeviceStatus.Failed,
+      );
+    });
   });
 });
