@@ -183,6 +183,12 @@ export class MqttPublisherService implements OnModuleDestroy {
     ) => Promise<void> | void,
   ): void {
     this.acknowledgementCallback = callback;
+    // Connect now so device acknowledgements are received even before the first publish.
+    if (process.env.NODE_ENV !== 'test') {
+      this.getClient().catch((error) =>
+        this.logger.warn(`MQTT broker not reachable yet at ${this.brokerUrl}: ${error}`),
+      );
+    }
   }
 
   private async handleAcknowledgementMessage(
