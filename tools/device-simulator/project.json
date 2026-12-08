@@ -27,6 +27,13 @@
       "options": {
         "jestConfig": "tools/device-simulator/jest.config.cts"
       }
+    },
+    "ota-agent": {
+      "executor": "nx:run-commands",
+      "dependsOn": ["build"],
+      "options": {
+        "command": "node dist/tools/device-simulator/src/ota-agent.js"
+      }
     }
   }
 }

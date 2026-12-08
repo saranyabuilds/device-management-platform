@@ -132,6 +132,18 @@ Run the local virtual device simulator in dry-run mode:
 pnpm simulate:devices -- --dry-run --count 1 --duration 5s
 ```
 
+Run a fleet of virtual devices that receive OTA campaigns and report back. Each
+device registers in device-api, downloads and verifies the firmware, then
+reports success or failure. Use `--fail-versions` to simulate a bad build:
+
+```bash
+pnpm simulate:ota -- --count 10 --model SENSOR-HUB-X1 --fail-versions 2.2.0
+```
+
+For campaigns to reach these devices, start firmware-api with
+`MQTT_BROKER_URL=mqtt://localhost:1883`, `DEVICE_REGISTRY_URL=http://localhost:8080`
+and a device-api account in `DEVICE_REGISTRY_EMAIL` / `DEVICE_REGISTRY_PASSWORD`.
+
 Build Docker images locally:
 
 ```bash
