@@ -20,6 +20,7 @@
     "start:telemetry-api": "nx serve telemetry-api",
     "start:ota": "nx serve ota-update-service",
     "simulate:devices": "nx run device-simulator:run",
+    "simulate:ota": "nx run device-simulator:ota-agent --",
     "build:device-api": "cd services/device-api && ./mvnw clean package",
     "prebuild:admin-portal": "npm run check:node",
     "build:admin-portal": "nx build admin-portal",

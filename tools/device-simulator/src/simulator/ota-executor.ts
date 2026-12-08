@@ -8,6 +8,7 @@ export interface OtaCommand {
   downloadUrl: string;
   sha256Checksum: string;
   signature: string;
+  publicKeyId?: string;
   rollback?: boolean;
 }
 
@@ -44,13 +45,12 @@ export async function executeOtaCommand(
       }
     }
 
-    const previousVersion = currentFirmwareVersion;
-    const installedAt = new Date().toISOString();
+    // For an update and a rollback alike, the device now runs the version it just installed.
     return {
       status: 'SUCCESS',
       downloadedAt,
-      installedAt,
-      firmwareVersion: command.rollback ? previousVersion : command.version,
+      installedAt: new Date().toISOString(),
+      firmwareVersion: command.version,
     };
   } catch (error) {
     return {

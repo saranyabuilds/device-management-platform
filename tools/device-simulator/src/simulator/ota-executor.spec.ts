@@ -45,7 +45,7 @@ describe('executeOtaCommand', () => {
     expect(result.firmwareVersion).toBe('2.0.0');
   });
 
-  it('retains the current firmware version for a successful rollback command', async () => {
+  it('reports the rolled-back version after a successful rollback command', async () => {
     const firmware = Buffer.from('rollback-firmware');
     const checksum = createHash('sha256').update(firmware).digest('hex');
     const result = await executeOtaCommand(
@@ -65,6 +65,6 @@ describe('executeOtaCommand', () => {
     );
 
     expect(result.status).toBe('SUCCESS');
-    expect(result.firmwareVersion).toBe('2.0.0');
+    expect(result.firmwareVersion).toBe('1.0.0');
   });
 });
