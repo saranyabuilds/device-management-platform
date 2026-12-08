@@ -1,9 +1,11 @@
-import { AsyncPipe, NgForOf, NgIf } from '@angular/common';
-import { Component } from '@angular/core';
+import { HttpErrorResponse } from '@angular/common/http';
+import { NgForOf, NgIf } from '@angular/common';
+import { ChangeDetectorRef, Component, inject, OnInit } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
 import { ApiService } from '../../core/http/api.service';
 import { MaterialModule } from '../../shared/material/material.module';
+import { labelFor, OPERATORS, Option, PAUSE_CONDITIONS, RULE_TYPES } from './campaign-labels';
 
 interface TargetRule {
   ruleType: string;
@@ -18,69 +20,138 @@ interface Stage {
   pauseCondition: string;
 }
 
+interface FirmwareOption {
+  id: string;
+  modelId: string;
+  version: string;
+  isApproved: boolean;
+}
+
 @Component({
   imports: [FormsModule, MaterialModule, NgIf, NgForOf],
   selector: 'app-ota-update-create-page',
   template: `
     <section class="page-header">
-      <h1>Create Campaign</h1>
-      <p>Define a firmware rollout campaign with targeting, stages, and schedule.</p>
+      <h1>Create campaign</h1>
+      <p>
+        Roll out an approved firmware build to a chosen set of devices, in stages, with automatic
+        safety checks.
+      </p>
     </section>
 
     <section class="surface-panel">
       <form (ngSubmit)="submit()" #campaignForm="ngForm">
-        <div class="form-grid">
-          <mat-form-field appearance="outline">
-            <mat-label>Campaign name</mat-label>
-            <input matInput name="name" [(ngModel)]="campaign.name" required />
-          </mat-form-field>
+        <!-- 1. Campaign details -->
+        <section class="section-block">
+          <h3>1. Campaign details</h3>
+          <p class="section-help">What is being rolled out, and when.</p>
+          <div class="form-grid">
+            <mat-form-field appearance="outline">
+              <mat-label>Campaign name</mat-label>
+              <input
+                matInput
+                name="name"
+                [(ngModel)]="campaign.name"
+                placeholder="SENSOR-HUB-X1 v2.1.0 rollout"
+                required
+              />
+              <mat-hint>Shown in the campaign list</mat-hint>
+            </mat-form-field>
 
-          <mat-form-field appearance="outline">
-            <mat-label>Firmware ID</mat-label>
-            <input matInput name="firmwareId" [(ngModel)]="campaign.firmwareId" required />
-          </mat-form-field>
+            <mat-form-field appearance="outline">
+              <mat-label>Firmware to deploy</mat-label>
+              <mat-select
+                name="firmwareId"
+                [(ngModel)]="campaign.firmwareId"
+                (selectionChange)="onFirmwareSelected()"
+                required
+              >
+                <mat-option *ngFor="let fw of approvedFirmware" [value]="fw.id">
+                  {{ fw.modelId }} · v{{ fw.version }}
+                </mat-option>
+              </mat-select>
+              <mat-hint *ngIf="approvedFirmware.length"
+                >Only approved firmware can be deployed</mat-hint
+              >
+              <mat-hint *ngIf="!approvedFirmware.length && firmwareLoaded" class="warn-text">
+                No approved firmware yet. Upload and approve one on the Firmware page.
+              </mat-hint>
+            </mat-form-field>
 
-          <mat-form-field appearance="outline" class="full-width">
-            <mat-label>Description</mat-label>
-            <input matInput name="description" [(ngModel)]="campaign.description" />
-          </mat-form-field>
+            <mat-form-field appearance="outline" class="full-width">
+              <mat-label>Description (optional)</mat-label>
+              <textarea
+                matInput
+                name="description"
+                rows="2"
+                [(ngModel)]="campaign.description"
+                placeholder="Why this rollout is happening, e.g. fixes battery drain on idle"
+              ></textarea>
+            </mat-form-field>
 
-          <mat-form-field appearance="outline">
-            <mat-label>Scheduled start (UTC)</mat-label>
-            <input
-              matInput
-              name="scheduleAt"
-              [(ngModel)]="campaign.scheduleAt"
-              placeholder="2026-06-30T12:00:00Z"
-            />
-          </mat-form-field>
-        </div>
+            <mat-form-field appearance="outline">
+              <mat-label>Rollout start time</mat-label>
+              <input
+                matInput
+                type="datetime-local"
+                name="scheduleAt"
+                [(ngModel)]="scheduleAtLocal"
+                required
+              />
+              <mat-hint>Your local time. The rollout starts automatically at this time.</mat-hint>
+            </mat-form-field>
+
+            <div class="checkbox-cell">
+              <mat-checkbox name="triggerOnApproval" [(ngModel)]="campaign.triggerOnApproval">
+                Require approval before the rollout can start
+              </mat-checkbox>
+              <span class="field-help">
+                A release manager must click Approve on the campaign page first.
+              </span>
+            </div>
+          </div>
+        </section>
 
         <mat-divider></mat-divider>
 
+        <!-- 2. Target devices -->
         <section class="section-block">
-          <h3>Targeting rules</h3>
-          <div class="form-grid">
+          <h3>2. Target devices</h3>
+          <p class="section-help">
+            Which devices receive this update. Add one or more rules; a device must match all of
+            them.
+          </p>
+          <div class="rule-grid">
             <mat-form-field appearance="outline">
-              <mat-label>Rule type</mat-label>
-              <input matInput name="ruleType" [(ngModel)]="newRule.ruleType" required />
+              <mat-label>Match devices by</mat-label>
+              <mat-select name="ruleType" [(ngModel)]="newRule.ruleType">
+                <mat-option *ngFor="let type of ruleTypes" [value]="type.value">
+                  {{ type.label }}
+                </mat-option>
+              </mat-select>
             </mat-form-field>
             <mat-form-field appearance="outline">
-              <mat-label>Operator</mat-label>
-              <input matInput name="operator" [(ngModel)]="newRule.operator" required />
+              <mat-label>Condition</mat-label>
+              <mat-select name="operator" [(ngModel)]="newRule.operator">
+                <mat-option *ngFor="let op of operators" [value]="op.value">
+                  {{ op.label }}
+                </mat-option>
+              </mat-select>
             </mat-form-field>
             <mat-form-field appearance="outline">
               <mat-label>Value</mat-label>
-              <input matInput name="value" [(ngModel)]="newRule.value" required />
+              <input matInput name="ruleValue" [(ngModel)]="newRule.value" />
+              <mat-hint>{{ ruleHint(newRule.ruleType) }}</mat-hint>
             </mat-form-field>
             <div class="button-row">
               <button
-                mat-flat-button
+                mat-stroked-button
                 color="primary"
                 type="button"
                 (click)="addRule()"
                 [disabled]="!newRule.value"
               >
+                <mat-icon>add</mat-icon>
                 Add rule
               </button>
             </div>
@@ -89,38 +160,52 @@ interface Stage {
           <table class="detail-table" *ngIf="campaign.targetRules.length > 0">
             <thead>
               <tr>
-                <th>Type</th>
-                <th>Operator</th>
+                <th>Match devices by</th>
+                <th>Condition</th>
                 <th>Value</th>
                 <th></th>
               </tr>
             </thead>
             <tbody>
               <tr *ngFor="let rule of campaign.targetRules; let i = index">
-                <td>{{ rule.ruleType }}</td>
-                <td>{{ rule.operator }}</td>
+                <td>{{ labelFor(ruleTypes, rule.ruleType) }}</td>
+                <td>{{ labelFor(operators, rule.operator) }}</td>
                 <td>{{ rule.value }}</td>
                 <td>
-                  <button mat-icon-button type="button" (click)="removeRule(i)">
+                  <button
+                    mat-icon-button
+                    type="button"
+                    (click)="removeRule(i)"
+                    aria-label="Remove rule"
+                  >
                     <mat-icon>delete</mat-icon>
                   </button>
                 </td>
               </tr>
             </tbody>
           </table>
+          <p class="empty-hint" *ngIf="!campaign.targetRules.length">
+            No rules yet. Add at least one rule.
+          </p>
         </section>
 
         <mat-divider></mat-divider>
 
+        <!-- 3. Rollout stages -->
         <section class="section-block">
-          <h3>Rollout stages</h3>
-          <div class="form-grid">
+          <h3>3. Rollout stages</h3>
+          <p class="section-help">
+            Update a small share of devices first, then widen the rollout. Percentages are a running
+            total, for example Pilot 10%, Early 50%, Full 100%. The last stage always covers every
+            remaining device.
+          </p>
+          <div class="rule-grid">
             <mat-form-field appearance="outline">
               <mat-label>Stage name</mat-label>
-              <input matInput name="stageName" [(ngModel)]="newStage.stageName" required />
+              <input matInput name="stageName" [(ngModel)]="newStage.stageName" />
             </mat-form-field>
             <mat-form-field appearance="outline">
-              <mat-label>Device percentage</mat-label>
+              <mat-label>Devices updated by end of stage (%)</mat-label>
               <input
                 matInput
                 type="number"
@@ -128,26 +213,29 @@ interface Stage {
                 [(ngModel)]="newStage.devicePercentage"
                 min="1"
                 max="100"
-                required
               />
+              <mat-hint
+                >Running total: by the end of this stage, this % of targeted devices are
+                updated</mat-hint
+              >
             </mat-form-field>
             <mat-form-field appearance="outline">
-              <mat-label>Pause condition</mat-label>
-              <input
-                matInput
-                name="pauseCondition"
-                [(ngModel)]="newStage.pauseCondition"
-                required
-              />
+              <mat-label>Before the next stage</mat-label>
+              <mat-select name="pauseCondition" [(ngModel)]="newStage.pauseCondition">
+                <mat-option *ngFor="let cond of pauseConditions" [value]="cond.value">
+                  {{ cond.label }}
+                </mat-option>
+              </mat-select>
             </mat-form-field>
             <div class="button-row">
               <button
-                mat-flat-button
+                mat-stroked-button
                 color="primary"
                 type="button"
                 (click)="addStage()"
-                [disabled]="!newStage.stageName"
+                [disabled]="!newStage.stageName || !validPercentage(newStage.devicePercentage)"
               >
+                <mat-icon>add</mat-icon>
                 Add stage
               </button>
             </div>
@@ -157,9 +245,9 @@ interface Stage {
             <thead>
               <tr>
                 <th>#</th>
-                <th>Name</th>
-                <th>Percentage</th>
-                <th>Pause condition</th>
+                <th>Stage name</th>
+                <th>Devices</th>
+                <th>Before the next stage</th>
                 <th></th>
               </tr>
             </thead>
@@ -168,58 +256,72 @@ interface Stage {
                 <td>{{ stage.stageNumber }}</td>
                 <td>{{ stage.stageName }}</td>
                 <td>{{ stage.devicePercentage }}%</td>
-                <td>{{ stage.pauseCondition }}</td>
+                <td>{{ labelFor(pauseConditions, stage.pauseCondition) }}</td>
                 <td>
-                  <button mat-icon-button type="button" (click)="removeStage(i)">
+                  <button
+                    mat-icon-button
+                    type="button"
+                    (click)="removeStage(i)"
+                    aria-label="Remove stage"
+                  >
                     <mat-icon>delete</mat-icon>
                   </button>
                 </td>
               </tr>
             </tbody>
           </table>
+          <p class="empty-hint" *ngIf="!campaign.stages.length">
+            No stages yet. Add at least one stage.
+          </p>
         </section>
 
         <mat-divider></mat-divider>
 
+        <!-- 4. Failure handling -->
         <section class="section-block">
-          <h3>Retry settings</h3>
+          <h3>4. If devices fail to update</h3>
+          <p class="section-help">Retry rules for individual devices.</p>
           <div class="form-grid">
+            <div class="checkbox-cell full-width">
+              <mat-checkbox name="enableAutoRetry" [(ngModel)]="campaign.enableAutoRetry">
+                Retry failed devices
+              </mat-checkbox>
+            </div>
             <mat-form-field appearance="outline">
-              <mat-label>Enable auto retry</mat-label>
-              <mat-checkbox
-                name="enableAutoRetry"
-                [(ngModel)]="campaign.enableAutoRetry"
-              ></mat-checkbox>
-            </mat-form-field>
-            <mat-form-field appearance="outline">
-              <mat-label>Retry attempts</mat-label>
+              <mat-label>Maximum retries per device</mat-label>
               <input
                 matInput
                 type="number"
                 name="retryAttempts"
                 [(ngModel)]="campaign.retryAttempts"
+                [disabled]="!campaign.enableAutoRetry"
                 min="1"
                 max="5"
               />
+              <mat-hint>1–5. After this, the device is marked permanently failed.</mat-hint>
             </mat-form-field>
             <mat-form-field appearance="outline">
-              <mat-label>Retry delay seconds</mat-label>
+              <mat-label>Wait between retries (seconds)</mat-label>
               <input
                 matInput
                 type="number"
                 name="retryDelaySeconds"
                 [(ngModel)]="campaign.retryDelaySeconds"
+                [disabled]="!campaign.enableAutoRetry"
                 min="60"
               />
+              <mat-hint>Minimum 60. 3600 = 1 hour.</mat-hint>
             </mat-form-field>
           </div>
         </section>
 
+        <!-- 5. Safety -->
         <section class="section-block">
-          <h3>Rollback settings</h3>
+          <h3>5. Safety: stop a bad rollout</h3>
+          <p class="section-help">Protects the fleet if this firmware turns out to be faulty.</p>
           <div class="form-grid">
             <mat-form-field appearance="outline">
-              <mat-label>Pause at failure rate (%)</mat-label>
+              <mat-label>Pause rollout when failures reach (%)</mat-label>
               <input
                 matInput
                 type="number"
@@ -228,28 +330,29 @@ interface Stage {
                 min="1"
                 max="100"
               />
+              <mat-hint>Share of targeted devices that failed to update</mat-hint>
             </mat-form-field>
-            <mat-checkbox name="autoRollback" [(ngModel)]="campaign.autoRollback"
-              >Automatically rollback after threshold</mat-checkbox
-            >
+            <div class="checkbox-cell">
+              <mat-checkbox name="autoRollback" [(ngModel)]="campaign.autoRollback">
+                When paused, roll failed devices back to the previous firmware
+              </mat-checkbox>
+              <span class="field-help">
+                Uses the previous approved version of the same model.
+              </span>
+            </div>
           </div>
         </section>
 
+        <p class="error-text" *ngIf="errorMessage">{{ errorMessage }}</p>
+
         <div class="action-row">
-          <button
-            mat-flat-button
-            color="primary"
-            type="submit"
-            [disabled]="
-              campaignForm.invalid ||
-              submitting ||
-              !campaign.targetRules.length ||
-              !campaign.stages.length
-            "
-          >
-            {{ submitting ? 'Creating...' : 'Create campaign' }}
+          <button mat-flat-button color="primary" type="submit" [disabled]="!canSubmit()">
+            {{ submitting ? 'Creating…' : 'Create campaign' }}
           </button>
           <button mat-button type="button" (click)="cancel()">Cancel</button>
+          <span class="field-help" *ngIf="!canSubmit() && !submitting">
+            Complete: {{ missingItems().join(', ') }}
+          </span>
         </div>
       </form>
     </section>
@@ -264,24 +367,57 @@ interface Stage {
       }
       .form-grid {
         display: grid;
-        gap: 16px;
+        gap: 20px 16px;
         grid-template-columns: repeat(2, minmax(200px, 1fr));
-        margin-bottom: 16px;
+        margin-bottom: 8px;
       }
-      .form-grid.full-width {
+      .rule-grid {
+        display: grid;
+        gap: 20px 16px;
+        grid-template-columns: repeat(3, minmax(160px, 1fr)) auto;
+        align-items: start;
+      }
+      .full-width {
         grid-column: 1 / -1;
+      }
+      .checkbox-cell {
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        gap: 2px;
       }
       .button-row {
         display: flex;
-        align-items: end;
+        align-items: center;
+        min-height: 56px;
       }
       .action-row {
         display: flex;
         gap: 12px;
         align-items: center;
+        margin-top: 8px;
       }
       .section-block {
         margin: 24px 0;
+      }
+      .section-block h3 {
+        margin-bottom: 4px;
+      }
+      .section-help {
+        margin: 0 0 16px;
+        color: rgba(0, 0, 0, 0.62);
+      }
+      .field-help,
+      .empty-hint {
+        color: rgba(0, 0, 0, 0.62);
+        font-size: 12px;
+      }
+      .checkbox-cell .field-help {
+        padding-left: 40px;
+      }
+      .warn-text,
+      .error-text {
+        color: #b3261e;
       }
       .detail-table {
         border-collapse: collapse;
@@ -302,59 +438,84 @@ interface Stage {
     `,
   ],
 })
-export class OtaUpdateCreatePageComponent {
+export class OtaUpdateCreatePageComponent implements OnInit {
+  readonly ruleTypes = RULE_TYPES;
+  readonly operators = OPERATORS;
+  readonly pauseConditions = PAUSE_CONDITIONS;
+
   campaign = {
     name: '',
     description: '',
     firmwareId: '',
-    targetModelIds: [] as string[],
     targetRules: [] as TargetRule[],
     stages: [] as Stage[],
-    scheduleAt: '',
     triggerOnApproval: false,
     enableAutoRetry: true,
     retryAttempts: 3,
     retryDelaySeconds: 3600,
-    metadata: {},
     pauseOnErrorRate: 10,
     autoRollback: false,
-  } as {
-    name: string;
-    description: string;
-    firmwareId: string;
-    targetModelIds: string[];
-    targetRules: TargetRule[];
-    stages: Stage[];
-    scheduleAt: string;
-    triggerOnApproval: boolean;
-    enableAutoRetry: boolean;
-    retryAttempts: number;
-    retryDelaySeconds: number;
-    metadata: Record<string, unknown>;
-    pauseOnErrorRate: number;
-    autoRollback: boolean;
   };
 
-  targetModelId = '';
+  approvedFirmware: FirmwareOption[] = [];
+  firmwareLoaded = false;
+  scheduleAtLocal = '';
   newRule: TargetRule = { ruleType: 'model', operator: '=', value: '' };
-  newStage: Stage = {
-    stageNumber: 1,
-    stageName: 'Stage 1',
-    devicePercentage: 10,
-    pauseCondition: 'none',
-  };
+  newStage: Stage = this.blankStage();
   submitting = false;
+  errorMessage = '';
+  // The portal runs without Zone.js: after async updates, tell Angular to re-render.
+  private cdr = inject(ChangeDetectorRef);
 
   constructor(
     private api: ApiService,
     private router: Router,
   ) {}
 
+  ngOnInit(): void {
+    this.api.getFirmwareCatalog<FirmwareOption[]>().subscribe({
+      next: (catalog) => {
+        this.approvedFirmware = catalog.filter((fw) => fw.isApproved);
+        this.firmwareLoaded = true;
+        this.cdr.markForCheck();
+      },
+      error: () => {
+        this.firmwareLoaded = true;
+        this.cdr.markForCheck();
+      },
+    });
+  }
+
+  /** Pre-fill a "Device model equals <model>" rule for the chosen firmware. */
+  onFirmwareSelected(): void {
+    const firmware = this.selectedFirmware();
+    if (!firmware) return;
+    const hasModelRule = this.campaign.targetRules.some((rule) => rule.ruleType === 'model');
+    if (!hasModelRule) {
+      this.campaign.targetRules.push({ ruleType: 'model', operator: '=', value: firmware.modelId });
+    }
+    if (!this.campaign.name) {
+      this.campaign.name = `${firmware.modelId} v${firmware.version} rollout`;
+    }
+  }
+
+  ruleHint(ruleType: string): string {
+    return RULE_TYPES.find((type) => type.value === ruleType)?.hint ?? '';
+  }
+
+  labelFor(options: Option[], value: string): string {
+    return labelFor(options, value);
+  }
+
+  validPercentage(value: number): boolean {
+    return Number(value) >= 1 && Number(value) <= 100;
+  }
+
   addRule(): void {
-    if (!this.newRule.ruleType || !this.newRule.operator || !this.newRule.value) {
+    if (!this.newRule.ruleType || !this.newRule.operator || !this.newRule.value.trim()) {
       return;
     }
-    this.campaign.targetRules.push({ ...this.newRule });
+    this.campaign.targetRules.push({ ...this.newRule, value: this.newRule.value.trim() });
     this.newRule = { ruleType: 'model', operator: '=', value: '' };
   }
 
@@ -363,19 +524,15 @@ export class OtaUpdateCreatePageComponent {
   }
 
   addStage(): void {
-    if (!this.newStage.stageName || this.newStage.devicePercentage <= 0) {
+    if (!this.newStage.stageName || !this.validPercentage(this.newStage.devicePercentage)) {
       return;
     }
     this.campaign.stages.push({
       ...this.newStage,
+      devicePercentage: Number(this.newStage.devicePercentage),
       stageNumber: this.campaign.stages.length + 1,
     });
-    this.newStage = {
-      stageNumber: this.campaign.stages.length + 2,
-      stageName: `Stage ${this.campaign.stages.length + 2}`,
-      devicePercentage: 10,
-      pauseCondition: 'none',
-    };
+    this.newStage = this.blankStage();
   }
 
   removeStage(index: number): void {
@@ -384,31 +541,40 @@ export class OtaUpdateCreatePageComponent {
       ...stage,
       stageNumber: i + 1,
     }));
+    this.newStage = this.blankStage();
+  }
+
+  missingItems(): string[] {
+    const missing: string[] = [];
+    if (!this.campaign.name.trim()) missing.push('campaign name');
+    if (!this.selectedFirmware()) missing.push('firmware');
+    if (!this.scheduleAtLocal) missing.push('start time');
+    if (!this.campaign.targetRules.length) missing.push('at least one target rule');
+    if (!this.campaign.stages.length) missing.push('at least one stage');
+    return missing;
+  }
+
+  canSubmit(): boolean {
+    return !this.submitting && this.missingItems().length === 0;
   }
 
   submit(): void {
-    if (
-      !this.campaign.name ||
-      !this.campaign.firmwareId ||
-      !this.targetModelId ||
-      this.campaign.targetRules.length === 0 ||
-      this.campaign.stages.length === 0
-    ) {
-      return;
-    }
+    const firmware = this.selectedFirmware();
+    if (!firmware || !this.canSubmit()) return;
 
-    this.campaign.targetModelIds = [this.targetModelId];
     this.submitting = true;
+    this.errorMessage = '';
 
     const request = {
-      name: this.campaign.name,
+      name: this.campaign.name.trim(),
       description: this.campaign.description,
-      firmwareId: this.campaign.firmwareId,
-      targetModelIds: this.campaign.targetModelIds,
+      firmwareId: firmware.id,
+      targetModelIds: [firmware.modelId],
       targetRules: this.campaign.targetRules,
       stages: this.campaign.stages,
-      scheduleAt: this.campaign.scheduleAt || undefined,
-      triggerOnApproval: false,
+      // datetime-local has no zone: it is the user's local time, sent to the API as UTC.
+      scheduleAt: new Date(this.scheduleAtLocal).toISOString(),
+      triggerOnApproval: this.campaign.triggerOnApproval,
       metadata: {
         enableAutoRetry: this.campaign.enableAutoRetry,
         retryAttempts: this.campaign.retryAttempts,
@@ -422,14 +588,30 @@ export class OtaUpdateCreatePageComponent {
       next: (response) => {
         this.router.navigate(['/ota-updates', response.id]);
       },
-      error: () => {
+      error: (error: HttpErrorResponse) => {
         this.submitting = false;
-        window.alert('Unable to create campaign.');
+        const detail = error.error?.message;
+        this.errorMessage = `Unable to create campaign${detail ? `: ${detail}` : '.'}`;
+        this.cdr.markForCheck();
       },
     });
   }
 
   cancel(): void {
     this.router.navigate(['/ota-updates']);
+  }
+
+  private selectedFirmware(): FirmwareOption | undefined {
+    return this.approvedFirmware.find((fw) => fw.id === this.campaign.firmwareId);
+  }
+
+  private blankStage(): Stage {
+    const next = (this.campaign?.stages.length ?? 0) + 1;
+    return {
+      stageNumber: next,
+      stageName: next === 1 ? 'Pilot' : `Stage ${next}`,
+      devicePercentage: next === 1 ? 10 : 100,
+      pauseCondition: next === 1 ? 'manual' : 'none',
+    };
   }
 }
