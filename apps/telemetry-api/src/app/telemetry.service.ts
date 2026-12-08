@@ -17,11 +17,18 @@ export interface TelemetryRecord {
   status?: string;
 }
 
+const KAFKA_SOURCE = 'telemetry-api';
 @Injectable()
 export class TelemetryService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(TelemetryService.name);
   private readonly records = new Map<string, TelemetryRecord[]>();
-  private readonly onlineDevices = new Map<string, TelemetryRecord>();
+  /** Latest known value of every metric per device (heartbeats carry no battery, etc.). */
+  private readonly latestState = new Map<string, TelemetryRecord>();
+  /** When the platform last heard a heartbeat from each device (server clock). */
+  private readonly lastHeartbeatAt = new Map<string, number>();
+  /** A device counts as online if it sent a heartbeat within this window. */
+  private readonly onlineWindowMs =
+    Number(process.env.TELEMETRY_ONLINE_WINDOW_SECONDS ?? 90) * 1000;
   private readonly maxMemoryRecords = Number(process.env.TELEMETRY_MEMORY_RECORDS ?? 50_000);
   private readonly retentionDays = Number(process.env.TELEMETRY_RETENTION_DAYS ?? 30);
   private mqttClient: MqttClient | null = null;
@@ -144,19 +151,25 @@ export class TelemetryService implements OnModuleInit, OnModuleDestroy {
     await this.kafkaConsumer.run({
       eachMessage: async ({ message }) => {
         if (!message.value) return;
+        // Records this service published were already ingested when they arrived.
+        if (message.headers?.source?.toString() === KAFKA_SOURCE) return;
         try {
           const event = JSON.parse(message.value.toString()) as {
             deviceId: string;
             kind?: string;
             timestamp?: string;
             payload?: Record<string, unknown>;
-          };
-          await this.ingest({
-            deviceId: event.deviceId,
-            kind: event.kind,
-            timestamp: event.timestamp,
-            payload: event.payload ?? {},
-          });
+          } & Record<string, unknown>;
+          // Producers send either { deviceId, payload: {...} } or a flat telemetry record.
+          await this.ingest(
+            {
+              deviceId: event.deviceId,
+              kind: event.kind,
+              timestamp: event.timestamp,
+              payload: event.payload ?? event,
+            },
+            { fromKafka: true },
+          );
         } catch (error) {
           this.logger.warn(`Invalid Kafka telemetry message: ${error}`);
         }
@@ -164,12 +177,15 @@ export class TelemetryService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  async ingest(event: {
-    deviceId: string;
-    kind?: string;
-    timestamp?: string;
-    payload: Record<string, unknown>;
-  }): Promise<TelemetryRecord> {
+  async ingest(
+    event: {
+      deviceId: string;
+      kind?: string;
+      timestamp?: string;
+      payload: Record<string, unknown>;
+    },
+    options: { fromKafka?: boolean } = {},
+  ): Promise<TelemetryRecord> {
     const record: TelemetryRecord = {
       id: `${event.deviceId}-${event.timestamp ?? Date.now()}`,
       deviceId: event.deviceId,
@@ -189,8 +205,14 @@ export class TelemetryService implements OnModuleInit, OnModuleDestroy {
     if (history.length > this.maxMemoryRecords) history.shift();
     this.records.set(record.deviceId, history);
 
-    if (event.kind === 'heartbeat' || record.status === 'ONLINE') {
-      this.onlineDevices.set(record.deviceId, record);
+    const previous = this.latestState.get(record.deviceId);
+    const merged: TelemetryRecord = { ...previous, ...definedFields(record) } as TelemetryRecord;
+    this.latestState.set(record.deviceId, merged);
+
+    if (record.status === 'OFFLINE') {
+      this.lastHeartbeatAt.delete(record.deviceId);
+    } else if (event.kind === 'heartbeat' || record.status === 'ONLINE') {
+      this.lastHeartbeatAt.set(record.deviceId, Date.now());
     }
 
     if (this.pool) {
@@ -211,10 +233,17 @@ export class TelemetryService implements OnModuleInit, OnModuleDestroy {
       );
     }
 
-    if (this.kafkaProducer) {
+    // Republishing a record that came from Kafka would feed it straight back to this consumer.
+    if (this.kafkaProducer && !options.fromKafka) {
       await this.kafkaProducer.send({
         topic: process.env.TELEMETRY_KAFKA_TOPIC ?? 'device.telemetry',
-        messages: [{ key: record.deviceId, value: JSON.stringify(record) }],
+        messages: [
+          {
+            key: record.deviceId,
+            value: JSON.stringify(record),
+            headers: { source: KAFKA_SOURCE },
+          },
+        ],
       });
     }
 
@@ -227,14 +256,20 @@ export class TelemetryService implements OnModuleInit, OnModuleDestroy {
 
   getSummary(): {
     onlineDeviceCount: number;
+    offlineDeviceCount: number;
     totalDevicesReporting: number;
     firmwareDistribution: Record<string, number>;
     healthAlerts: Array<{ deviceId: string; severity: 'WARNING' | 'CRITICAL'; reason: string }>;
     recentTelemetry: TelemetryRecord[];
   } {
     const all = Array.from(this.records.values()).flat();
-    const latest = new Map<string, TelemetryRecord>();
-    for (const record of all) latest.set(record.deviceId, record);
+    const latest = this.latestState;
+    const now = Date.now();
+    let onlineDeviceCount = 0;
+    for (const deviceId of latest.keys()) {
+      const seen = this.lastHeartbeatAt.get(deviceId);
+      if (seen !== undefined && now - seen <= this.onlineWindowMs) onlineDeviceCount += 1;
+    }
 
     const firmwareDistribution: Record<string, number> = {};
     for (const record of latest.values()) {
@@ -261,7 +296,8 @@ export class TelemetryService implements OnModuleInit, OnModuleDestroy {
     }
 
     return {
-      onlineDeviceCount: this.onlineDevices.size,
+      onlineDeviceCount,
+      offlineDeviceCount: latest.size - onlineDeviceCount,
       totalDevicesReporting: latest.size,
       firmwareDistribution,
       healthAlerts,
@@ -288,4 +324,10 @@ function numberValue(value: unknown): number | undefined {
 
 function stringValue(value: unknown): string | undefined {
   return typeof value === 'string' ? value : undefined;
+}
+
+function definedFields(record: TelemetryRecord): Partial<TelemetryRecord> {
+  return Object.fromEntries(
+    Object.entries(record).filter(([, value]) => value !== undefined),
+  ) as Partial<TelemetryRecord>;
 }
