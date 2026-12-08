@@ -1,6 +1,6 @@
 import { HttpErrorResponse, HttpInterceptorFn } from '@angular/common/http';
 import { inject } from '@angular/core';
-import { catchError, throwError } from 'rxjs';
+import { catchError, switchMap, throwError } from 'rxjs';
 import { AUTH_API_URL, AuthService } from '../auth/auth.service';
 import { NotificationService } from '../notifications/notification.service';
 
@@ -14,20 +14,41 @@ export const apiErrorInterceptor: HttpInterceptorFn = (request, next) => {
     return next(request);
   }
 
+  const sessionExpired = (error: unknown) => {
+    notifications.showError('Your session has expired. Please sign in again.');
+    authService.logout();
+    return throwError(() => error);
+  };
+
+  const reportError = (error: unknown) => {
+    if (error instanceof HttpErrorResponse) {
+      notifications.showError(messageForStatus(error.status));
+    } else {
+      notifications.showError('Something went wrong. Please try again.');
+    }
+    return throwError(() => error);
+  };
+
   return next(request).pipe(
     catchError((error: unknown) => {
-      if (error instanceof HttpErrorResponse) {
-        if (error.status === 401) {
-          notifications.showError('Your session has expired. Please sign in again.');
-          authService.logout();
-        } else {
-          notifications.showError(messageForStatus(error.status));
-        }
-      } else {
-        notifications.showError('Something went wrong. Please try again.');
+      if (!(error instanceof HttpErrorResponse) || error.status !== 401) {
+        return reportError(error);
       }
 
-      return throwError(() => error);
+      // Access tokens are short-lived: renew the session with the refresh token and retry once.
+      // Only when the refresh itself is refused (e.g. the refresh token expired) sign out.
+      return authService.refreshSession().pipe(
+        catchError(() => sessionExpired(error)),
+        switchMap((accessToken) =>
+          next(request.clone({ setHeaders: { Authorization: `Bearer ${accessToken}` } })).pipe(
+            catchError((retryError: unknown) =>
+              retryError instanceof HttpErrorResponse && retryError.status === 401
+                ? sessionExpired(retryError)
+                : reportError(retryError),
+            ),
+          ),
+        ),
+      );
     }),
   );
 };

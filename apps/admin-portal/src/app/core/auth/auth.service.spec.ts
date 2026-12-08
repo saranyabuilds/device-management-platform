@@ -108,4 +108,21 @@ describe('AuthService', () => {
     expect(service.isAuthenticated()).toBe(false);
     expect(router.navigateByUrl).toHaveBeenLastCalledWith('/login');
   });
+
+  it('should renew the session once for concurrent callers and store the rotated tokens', () => {
+    const service = TestBed.inject(AuthService);
+    loginAndFlush(service);
+    const tokens: string[] = [];
+
+    service.refreshSession().subscribe((token) => tokens.push(token));
+    service.refreshSession().subscribe((token) => tokens.push(token));
+
+    const request = httpTesting.expectOne('/api/v1/auth/refresh');
+    expect(request.request.body).toEqual({ refreshToken: 'refresh-token' });
+    request.flush({ ...loginResponse, accessToken: 'access-2', refreshToken: 'refresh-2' });
+
+    expect(tokens).toEqual(['access-2', 'access-2']);
+    expect(localStorage.getItem('admin-portal.access-token')).toBe('access-2');
+    expect(localStorage.getItem('admin-portal.refresh-token')).toBe('refresh-2');
+  });
 });

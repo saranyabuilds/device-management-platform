@@ -1,7 +1,17 @@
 import { inject, Injectable } from '@angular/core';
 import { Router } from '@angular/router';
 import { HttpClient } from '@angular/common/http';
-import { BehaviorSubject, catchError, EMPTY, map, Observable, tap } from 'rxjs';
+import {
+  BehaviorSubject,
+  catchError,
+  EMPTY,
+  finalize,
+  map,
+  Observable,
+  shareReplay,
+  tap,
+  throwError,
+} from 'rxjs';
 import { environment } from '../../../environments/environment';
 
 /** Base URL of the device-api auth endpoints (login, logout, refresh). */
@@ -40,6 +50,9 @@ export class AuthService {
     this.currentUserSubject.value !== null,
   );
 
+  /** The refresh in flight, shared so parallel 401s trigger only one refresh. */
+  private refreshInFlight: Observable<string> | null = null;
+
   readonly authenticated$: Observable<boolean> = this.authenticatedSubject.asObservable();
   readonly currentUser$: Observable<AdminUser | null> = this.currentUserSubject.asObservable();
 
@@ -66,15 +79,37 @@ export class AuthService {
             roles: response.user.roles,
             permissions: response.user.permissions,
           };
-          localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(user));
-          localStorage.setItem(ACCESS_TOKEN_KEY, response.accessToken);
-          localStorage.setItem(REFRESH_TOKEN_KEY, response.refreshToken);
-          this.authenticatedSubject.next(true);
-          this.currentUserSubject.next(user);
+          this.storeSession(response);
           return user;
         }),
         tap(() => void this.router.navigateByUrl('/dashboard')),
       );
+  }
+
+  /**
+   * Exchange the refresh token for a new access token (device-api access tokens last
+   * 15 minutes). The refresh token is single-use, so concurrent callers share one request.
+   * Emits the new access token; errors when there is no session or the refresh is refused.
+   */
+  refreshSession(): Observable<string> {
+    if (this.refreshInFlight) return this.refreshInFlight;
+
+    const refreshToken = localStorage.getItem(REFRESH_TOKEN_KEY);
+    if (!refreshToken) {
+      return throwError(() => new Error('No refresh token'));
+    }
+
+    this.refreshInFlight = this.http
+      .post<LoginResponse>(`${AUTH_API_URL}/refresh`, { refreshToken })
+      .pipe(
+        map((response) => {
+          this.storeSession(response);
+          return response.accessToken;
+        }),
+        finalize(() => (this.refreshInFlight = null)),
+        shareReplay({ bufferSize: 1, refCount: false }),
+      );
+    return this.refreshInFlight;
   }
 
   logout(redirectToLogin = true): void {
@@ -96,6 +131,22 @@ export class AuthService {
     if (redirectToLogin) {
       void this.router.navigateByUrl('/login');
     }
+  }
+
+  private storeSession(response: LoginResponse): void {
+    localStorage.setItem(ACCESS_TOKEN_KEY, response.accessToken);
+    localStorage.setItem(REFRESH_TOKEN_KEY, response.refreshToken);
+    if (response.user) {
+      const user: AdminUser = {
+        displayName: response.user.displayName,
+        email: response.user.email,
+        roles: response.user.roles,
+        permissions: response.user.permissions,
+      };
+      localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(user));
+      this.currentUserSubject.next(user);
+    }
+    this.authenticatedSubject.next(true);
   }
 
   private readStoredUser(): AdminUser | null {
