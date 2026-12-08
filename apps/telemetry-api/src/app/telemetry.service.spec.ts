@@ -69,4 +69,42 @@ describe('TelemetryService', () => {
     expect(history).toHaveLength(2);
     expect(history[0].battery).toBe(70);
   });
+
+  it('keeps a battery alert after a heartbeat that carries no battery reading', async () => {
+    await service.ingest({
+      deviceId: 'SN-005',
+      kind: 'telemetry',
+      payload: { battery: 12 },
+    });
+    await service.ingest({
+      deviceId: 'SN-005',
+      kind: 'heartbeat',
+      payload: { status: 'ONLINE', firmwareVersion: '2.1.0' },
+    });
+
+    const summary = service.getSummary();
+    expect(summary.healthAlerts).toEqual([
+      { deviceId: 'SN-005', severity: 'CRITICAL', reason: 'Battery below 20%' },
+    ]);
+    expect(summary.firmwareDistribution['2.1.0']).toBe(1);
+  });
+
+  it('counts a device as offline once its heartbeats stop', async () => {
+    jest.useFakeTimers({ now: new Date('2026-12-07T10:00:00Z') });
+    try {
+      await service.ingest({
+        deviceId: 'SN-006',
+        kind: 'heartbeat',
+        payload: { status: 'ONLINE' },
+      });
+      expect(service.getSummary().onlineDeviceCount).toBe(1);
+
+      jest.setSystemTime(new Date('2026-12-07T10:02:00Z'));
+      const summary = service.getSummary();
+      expect(summary.onlineDeviceCount).toBe(0);
+      expect(summary.offlineDeviceCount).toBe(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });
