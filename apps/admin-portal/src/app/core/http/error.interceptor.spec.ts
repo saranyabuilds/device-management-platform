@@ -58,6 +58,20 @@ describe('apiErrorInterceptor', () => {
       .flush({ message: 'failed' }, { status: 500, statusText: 'Server Error' });
   });
 
+  it('should rethrow without a message for silent background requests', (done) => {
+    apiService.get('telemetry/summary', undefined, { silent: true }).subscribe({
+      error: (error: unknown) => {
+        expect(error).toBeTruthy();
+        expect(notifications.showError).not.toHaveBeenCalled();
+        done();
+      },
+    });
+
+    httpTesting
+      .expectOne('/api/v1/telemetry/summary')
+      .flush({ message: 'failed' }, { status: 503, statusText: 'Unavailable' });
+  });
+
   it('should renew an expired session and retry the request', (done) => {
     authService.refreshSession.mockReturnValue(of('new-access-token'));
 

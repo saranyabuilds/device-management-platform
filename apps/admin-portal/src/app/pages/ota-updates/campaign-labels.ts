@@ -1,3 +1,5 @@
+import type { StatusTone } from '../../shared/ui/status-badge.component';
+
 /** Human-readable labels for campaign settings, shared by the create and detail pages. */
 export interface Option {
   value: string;
@@ -44,6 +46,17 @@ export const CAMPAIGN_STATUS_LABELS: Record<string, string> = {
   PAUSED: 'Paused',
   COMPLETED: 'Completed',
   CANCELLED: 'Cancelled',
+};
+
+/** Campaign statuses read differently from device statuses: a live rollout is "in progress". */
+export const CAMPAIGN_TONES: Record<string, StatusTone> = {
+  DRAFT: 'neutral',
+  PENDING_APPROVAL: 'warning',
+  SCHEDULED: 'info',
+  ACTIVE: 'info',
+  PAUSED: 'warning',
+  COMPLETED: 'success',
+  CANCELLED: 'neutral',
 };
 
 export const DEVICE_STATUS_LABELS: Record<string, string> = {

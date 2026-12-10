@@ -3,6 +3,7 @@ import { inject } from '@angular/core';
 import { catchError, switchMap, throwError } from 'rxjs';
 import { AUTH_API_URL, AuthService } from '../auth/auth.service';
 import { NotificationService } from '../notifications/notification.service';
+import { SILENT_ERRORS } from './http-context';
 
 export const apiErrorInterceptor: HttpInterceptorFn = (request, next) => {
   const authService = inject(AuthService);
@@ -21,6 +22,9 @@ export const apiErrorInterceptor: HttpInterceptorFn = (request, next) => {
   };
 
   const reportError = (error: unknown) => {
+    if (request.context.get(SILENT_ERRORS)) {
+      return throwError(() => error);
+    }
     if (error instanceof HttpErrorResponse) {
       notifications.showError(messageForStatus(error.status));
     } else {

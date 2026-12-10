@@ -5,6 +5,7 @@ import { BehaviorSubject, finalize, forkJoin } from 'rxjs';
 import { ApiService } from '../../core/http/api.service';
 import { NotificationService } from '../../core/notifications/notification.service';
 import { MaterialModule } from '../../shared/material/material.module';
+import { PageHeaderComponent } from '../../shared/ui';
 
 interface RoleResponse {
   readonly id: string;
@@ -30,7 +31,7 @@ interface RoleDraft {
 }
 
 @Component({
-  imports: [AsyncPipe, FormsModule, MaterialModule],
+  imports: [AsyncPipe, FormsModule, MaterialModule, PageHeaderComponent],
   selector: 'app-users-page',
   styles: `
     .access-grid {
@@ -78,10 +79,11 @@ interface RoleDraft {
     }
   `,
   template: `
-    <section class="page-header">
-      <h1>Role Management</h1>
-      <p>Manage user role assignments and inspect the platform permission matrix.</p>
-    </section>
+    <app-page-header
+      title="Role Management"
+      subtitle="Manage user role assignments and inspect the platform permission matrix."
+      [breadcrumbs]="[{ label: 'Administration' }, { label: 'Users' }]"
+    />
 
     @if (vm$ | async; as vm) {
       <section class="access-grid">

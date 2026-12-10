@@ -5,6 +5,7 @@ import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
 import { ApiService } from '../../core/http/api.service';
 import { MaterialModule } from '../../shared/material/material.module';
+import { PageHeaderComponent } from '../../shared/ui';
 import { labelFor, OPERATORS, Option, PAUSE_CONDITIONS, RULE_TYPES } from './campaign-labels';
 
 interface TargetRule {
@@ -28,16 +29,18 @@ interface FirmwareOption {
 }
 
 @Component({
-  imports: [FormsModule, MaterialModule, NgIf, NgForOf],
+  imports: [FormsModule, MaterialModule, NgIf, NgForOf, PageHeaderComponent],
   selector: 'app-ota-update-create-page',
   template: `
-    <section class="page-header">
-      <h1>Create campaign</h1>
-      <p>
-        Roll out an approved firmware build to a chosen set of devices, in stages, with automatic
-        safety checks.
-      </p>
-    </section>
+    <app-page-header
+      title="Create campaign"
+      subtitle="Roll out an approved firmware build to a chosen set of devices, in stages, with automatic safety checks."
+      [breadcrumbs]="[
+        { label: 'Software' },
+        { label: 'OTA Updates', route: '/ota-updates' },
+        { label: 'New campaign' },
+      ]"
+    />
 
     <section class="surface-panel">
       <form (ngSubmit)="submit()" #campaignForm="ngForm">

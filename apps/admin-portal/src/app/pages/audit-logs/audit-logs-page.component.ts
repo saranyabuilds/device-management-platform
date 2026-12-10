@@ -1,13 +1,23 @@
 import { Component } from '@angular/core';
+import { PageHeaderComponent, StatePanelComponent } from '../../shared/ui';
 
 @Component({
+  imports: [PageHeaderComponent, StatePanelComponent],
   selector: 'app-audit-logs-page',
   template: `
-    <section class="page-header">
-      <h1>Audit Logs</h1>
-      <p>Placeholder for administrative event history and compliance review.</p>
+    <app-page-header
+      title="Audit Logs"
+      subtitle="Administrative event history for compliance review."
+      [breadcrumbs]="[{ label: 'Administration' }, { label: 'Audit Logs' }]"
+    />
+    <section class="surface-panel">
+      <app-state-panel
+        kind="info"
+        icon="fact_check"
+        title="Audit log review is not available yet."
+        message="A searchable, exportable history of who changed what, and when, will appear here."
+      />
     </section>
-    <section class="surface-panel">Audit log workflows will be built here.</section>
   `,
 })
 export class AuditLogsPageComponent {}

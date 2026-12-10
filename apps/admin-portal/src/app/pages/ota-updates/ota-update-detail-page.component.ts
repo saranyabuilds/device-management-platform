@@ -1,12 +1,23 @@
-import { DatePipe, NgForOf, NgIf } from '@angular/common';
+import { DatePipe, DecimalPipe } from '@angular/common';
 import { HttpErrorResponse } from '@angular/common/http';
 import { ChangeDetectorRef, Component, inject, OnDestroy, OnInit } from '@angular/core';
-import { ActivatedRoute, RouterLink } from '@angular/router';
-import { forkJoin, Subscription, timer } from 'rxjs';
+import { MatTooltipModule } from '@angular/material/tooltip';
+import { ActivatedRoute } from '@angular/router';
+import { filter, forkJoin, Subscription, timer } from 'rxjs';
 import { ApiService } from '../../core/http/api.service';
 import { MaterialModule } from '../../shared/material/material.module';
 import {
+  PageHeaderComponent,
+  RelativeTimePipe,
+  StatePanelComponent,
+  StatusBadgeComponent,
+  statusTone,
+  StatusTone,
+} from '../../shared/ui';
+import { ConfirmService } from '../../shared/ui/confirm-dialog.component';
+import {
   CAMPAIGN_STATUS_LABELS,
+  CAMPAIGN_TONES,
   DEVICE_STATUS_LABELS,
   labelFor,
   OPERATORS,
@@ -21,6 +32,7 @@ interface CampaignDetail {
   firmwareId: string;
   status: string;
   scheduleAt?: string;
+  createdAt?: string;
   targetRules: Array<{ ruleType: string; operator: string; value: string }>;
   stages: Array<{
     stageNumber: number;
@@ -81,443 +93,769 @@ interface CampaignReport {
   auditEntries: AuditEntry[];
 }
 
+type DeviceFilter = 'all' | 'failed' | 'active';
+
 const REFRESH_MS = 2000;
+const FAILED_STATUSES = ['FAILED', 'PERMANENTLY_FAILED'];
+const ACTIVE_STATUSES = ['SCHEDULED', 'IN_PROGRESS', 'RETRYING'];
 
 @Component({
-  imports: [NgIf, NgForOf, DatePipe, MaterialModule, RouterLink],
+  imports: [
+    DatePipe,
+    DecimalPipe,
+    MaterialModule,
+    MatTooltipModule,
+    PageHeaderComponent,
+    RelativeTimePipe,
+    StatePanelComponent,
+    StatusBadgeComponent,
+  ],
   selector: 'app-ota-update-detail-page',
   template: `
-    <section class="page-header">
-      <a routerLink="/ota-updates" class="back-link">← All campaigns</a>
-      <h1>{{ campaign?.name || 'Campaign details' }}</h1>
-      <p *ngIf="campaign">{{ campaign.description || 'No description provided.' }}</p>
-    </section>
-
-    <section class="surface-panel" *ngIf="loading && !campaign">
-      <div class="state-panel">
-        <mat-spinner diameter="32"></mat-spinner>
-        <span>Loading campaign details...</span>
-      </div>
-    </section>
-
-    <section class="surface-panel" *ngIf="!loading && error && !campaign">
-      <div class="state-panel">
-        <span>Unable to load campaign details.</span>
-        <button mat-button color="primary" (click)="loadCampaign()">Retry</button>
-      </div>
-    </section>
-
-    <ng-container *ngIf="campaign">
-      <!-- Status and actions -->
-      <section class="surface-panel">
-        <div class="header-row">
-          <div class="summary">
-            <span class="status-chip" [attr.data-status]="campaign.status">
-              {{ statusLabel(campaign.status) }}
-            </span>
-            <div><strong>Firmware:</strong> {{ report?.firmwareLabel || campaign.firmwareId }}</div>
-            <div>
-              <strong>Start time:</strong>
-              {{ campaign.scheduleAt ? (campaign.scheduleAt | date: 'medium') : 'Not set' }}
-            </div>
-          </div>
-          <div class="campaign-actions">
-            <button
-              mat-flat-button
-              color="primary"
-              (click)="approve()"
-              *ngIf="campaign.status === 'PENDING_APPROVAL'"
-            >
-              <mat-icon>verified</mat-icon>
-              Approve rollout
-            </button>
-            <button mat-stroked-button (click)="pause()" [disabled]="campaign.status !== 'ACTIVE'">
-              <mat-icon>pause</mat-icon>
-              Pause
-            </button>
-            <button
-              mat-flat-button
-              color="primary"
-              (click)="resume()"
-              [disabled]="campaign.status !== 'PAUSED'"
-            >
-              <mat-icon>play_arrow</mat-icon>
-              {{ awaitingNextStage ? 'Resume: start next stage' : 'Resume' }}
-            </button>
-            <button mat-stroked-button (click)="retry()" [disabled]="!failedCount">
-              <mat-icon>refresh</mat-icon>
-              Retry failed devices
-            </button>
-            <button mat-stroked-button color="warn" (click)="rollback()" [disabled]="!rollbackable">
-              <mat-icon>undo</mat-icon>
-              Roll back failed devices
-            </button>
-            <button
-              mat-stroked-button
-              color="warn"
-              (click)="cancel()"
-              [disabled]="campaign.status === 'COMPLETED' || campaign.status === 'CANCELLED'"
-            >
-              <mat-icon>cancel</mat-icon>
-              Cancel campaign
-            </button>
-          </div>
-        </div>
-
-        <div class="notice warn" *ngIf="report?.pauseReason && campaign.status === 'PAUSED'">
-          <mat-icon>info</mat-icon>
-          <span>{{ report?.pauseReason }}</span>
-        </div>
-        <div class="notice" *ngIf="campaign.status === 'SCHEDULED'">
-          <mat-icon>schedule</mat-icon>
-          <span
-            >The rollout starts automatically at the start time (checked every 30 seconds).</span
+    <app-page-header
+      [title]="campaign?.name || 'Campaign details'"
+      [subtitle]="campaign ? campaign.description || 'No description provided.' : ''"
+      [breadcrumbs]="[
+        { label: 'Software' },
+        { label: 'OTA Updates', route: '/ota-updates' },
+        { label: campaign?.name || 'Campaign' },
+      ]"
+    >
+      @if (campaign) {
+        <app-status-badge
+          class="header-status"
+          [status]="campaign.status"
+          [label]="statusLabel(campaign.status)"
+          [tone]="campaignTone(campaign.status)"
+        />
+        @if (campaign.status === 'PENDING_APPROVAL') {
+          <button mat-flat-button type="button" (click)="approve()">
+            <mat-icon>verified</mat-icon>
+            <span>Approve rollout</span>
+          </button>
+        }
+        @if (campaign.status === 'ACTIVE') {
+          <button mat-stroked-button type="button" (click)="pause()">
+            <mat-icon>pause</mat-icon>
+            <span>Pause</span>
+          </button>
+        }
+        @if (campaign.status === 'PAUSED') {
+          <button mat-flat-button type="button" (click)="resume()">
+            <mat-icon>play_arrow</mat-icon>
+            <span>{{ awaitingNextStage ? 'Resume: start next stage' : 'Resume' }}</span>
+          </button>
+        }
+        @if (failedCount) {
+          <button mat-stroked-button type="button" (click)="retry()">
+            <mat-icon>refresh</mat-icon>
+            <span>Retry failed devices</span>
+          </button>
+        }
+        <button
+          mat-icon-button
+          type="button"
+          [matMenuTriggerFor]="moreActions"
+          aria-label="More campaign actions"
+          matTooltip="More actions"
+        >
+          <mat-icon>more_vert</mat-icon>
+        </button>
+        <mat-menu #moreActions="matMenu" xPosition="before">
+          <button mat-menu-item type="button" (click)="rollback()" [disabled]="!rollbackable">
+            <mat-icon>undo</mat-icon>
+            <span>Roll back failed devices</span>
+          </button>
+          <button
+            mat-menu-item
+            type="button"
+            class="danger-item"
+            (click)="cancel()"
+            [disabled]="campaign.status === 'COMPLETED' || campaign.status === 'CANCELLED'"
           >
-        </div>
-        <div class="notice" *ngIf="campaign.status === 'PENDING_APPROVAL'">
-          <mat-icon>how_to_reg</mat-icon>
-          <span>This rollout needs approval before it can start.</span>
-        </div>
-        <div class="notice error" *ngIf="actionMessage">
-          <mat-icon>error_outline</mat-icon>
-          <span>{{ actionMessage }}</span>
-        </div>
-      </section>
+            <mat-icon>cancel</mat-icon>
+            <span>Cancel campaign</span>
+          </button>
+        </mat-menu>
+      }
+    </app-page-header>
 
-      <!-- Progress -->
-      <section class="surface-panel" *ngIf="report && report.totalDevices > 0">
-        <h3>Progress</h3>
-        <div class="progress-bar" role="img" [attr.aria-label]="progressLabel">
-          <div class="segment success" [style.width.%]="pct(report.stats.success)"></div>
-          <div class="segment failed" [style.width.%]="pct(failedCount)"></div>
-          <div class="segment active" [style.width.%]="pct(activeCount)"></div>
-        </div>
-        <div class="tiles">
-          <div class="tile">
-            <span class="value">{{ report.totalDevices }}</span>
-            <span class="label">Targeted devices</span>
-          </div>
-          <div class="tile success">
-            <span class="value">{{ report.stats.success }}</span>
-            <span class="label">Updated</span>
-          </div>
-          <div class="tile active">
-            <span class="value">{{ activeCount }}</span>
-            <span class="label">Sent / installing</span>
-          </div>
-          <div class="tile">
-            <span class="value">{{ report.stats.pending }}</span>
-            <span class="label">Waiting for a later stage</span>
-          </div>
-          <div class="tile failed">
-            <span class="value">{{ failedCount }}</span>
-            <span class="label">Failed</span>
-          </div>
-          <div class="tile" *ngIf="rollbackTotal">
-            <span class="value">{{ report.rollbackStats.success }} / {{ rollbackTotal }}</span>
-            <span class="label">Rolled back</span>
-          </div>
-        </div>
-      </section>
-
-      <section
-        class="surface-panel"
-        *ngIf="
-          report &&
-          report.totalDevices === 0 &&
-          campaign.status !== 'SCHEDULED' &&
-          campaign.status !== 'PENDING_APPROVAL'
-        "
-      >
-        <div class="notice warn">
-          <mat-icon>search_off</mat-icon>
-          <span>No registered devices matched the target rules.</span>
-        </div>
-      </section>
-
-      <!-- Stages -->
+    @if (loading && !campaign) {
       <section class="surface-panel">
-        <h3>Rollout stages</h3>
-        <table class="detail-table">
-          <thead>
-            <tr>
-              <th>#</th>
-              <th>Stage</th>
-              <th>Devices updated by end of stage</th>
-              <th>Before the next stage</th>
-              <th>State</th>
-              <th>Result</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr *ngFor="let stage of stageRows">
-              <td>{{ stage.stageNumber }}</td>
-              <td>{{ stage.stageName }}</td>
-              <td>{{ stage.devicePercentage }}%</td>
-              <td>{{ pauseLabel(stage.pauseCondition) }}</td>
-              <td>{{ stageStateLabel(stage.state) }}</td>
-              <td>
-                <ng-container *ngIf="stage.devices !== undefined">
-                  {{ stage.success }}/{{ stage.devices }} updated
-                  <span class="failed-text" *ngIf="stage.failed">· {{ stage.failed }} failed</span>
-                </ng-container>
-              </td>
-            </tr>
-          </tbody>
-        </table>
+        <app-state-panel kind="loading" title="Loading campaign details..." />
       </section>
-
-      <!-- Devices -->
-      <section class="surface-panel" *ngIf="report && report.deviceStatuses.length">
-        <h3>Devices</h3>
-        <table class="detail-table">
-          <thead>
-            <tr>
-              <th>Device</th>
-              <th>Stage</th>
-              <th>Status</th>
-              <th>Firmware</th>
-              <th>Details</th>
-              <th>Last update</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr *ngFor="let device of report.deviceStatuses; trackBy: trackDevice">
-              <td class="mono">{{ device.deviceId }}</td>
-              <td>{{ device.stageName }}</td>
-              <td>
-                <span class="device-status" [attr.data-status]="device.status">
-                  {{ deviceStatusLabel(device.status) }}
-                </span>
-                <span
-                  class="rollback"
-                  *ngIf="device.rollbackStatus"
-                  [attr.data-rollback]="device.rollbackStatus"
-                >
-                  {{ rollbackLabel(device.rollbackStatus) }}
-                </span>
-              </td>
-              <td>v{{ device.firmwareVersion || device.previousFirmwareVersion || '?' }}</td>
-              <td class="detail-text">{{ device.errorMessage || '' }}</td>
-              <td>{{ device.lastUpdated | date: 'mediumTime' }}</td>
-            </tr>
-          </tbody>
-        </table>
-      </section>
-
-      <!-- Targeting -->
+    } @else if (error && !campaign) {
       <section class="surface-panel">
-        <h3>Target devices</h3>
-        <table class="detail-table">
-          <thead>
-            <tr>
-              <th>Match devices by</th>
-              <th>Condition</th>
-              <th>Value</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr *ngFor="let rule of campaign.targetRules">
-              <td>{{ label(ruleTypes, rule.ruleType) }}</td>
-              <td>{{ label(operators, rule.operator) }}</td>
-              <td>{{ rule.value }}</td>
-            </tr>
-          </tbody>
-        </table>
-        <p class="hint">
-          Safety: pause when {{ campaign.metadata?.['pauseOnErrorRate'] ?? '–' }}% of updated
-          devices fail{{
-            campaign.metadata?.['autoRollback']
-              ? ', then roll failed devices back automatically'
-              : ''
-          }}.
-        </p>
+        <app-state-panel kind="error" title="Unable to load campaign details.">
+          <button mat-stroked-button type="button" (click)="loadCampaign()">Retry</button>
+        </app-state-panel>
       </section>
+    }
 
-      <!-- Activity -->
-      <section class="surface-panel" *ngIf="report?.auditEntries?.length">
-        <h3>Activity</h3>
-        <table class="detail-table">
-          <tbody>
-            <tr *ngFor="let entry of recentActivity">
-              <td class="nowrap">{{ entry.timestamp | date: 'mediumTime' }}</td>
-              <td>{{ describe(entry) }}</td>
-              <td class="hint">{{ entry.actor }}</td>
-            </tr>
-          </tbody>
-        </table>
-      </section>
-    </ng-container>
+    @if (campaign) {
+      <div class="notices">
+        @if (stale) {
+          <div class="notice error" role="status">
+            <mat-icon>cloud_off</mat-icon>
+            <span>Connection lost: showing the last data received. Retrying automatically.</span>
+          </div>
+        }
+        @if (report?.pauseReason && campaign.status === 'PAUSED') {
+          <div class="notice warn">
+            <mat-icon>pause_circle</mat-icon>
+            <span>{{ report?.pauseReason }}</span>
+          </div>
+        }
+        @if (campaign.status === 'SCHEDULED') {
+          <div class="notice">
+            <mat-icon>schedule</mat-icon>
+            <span
+              >The rollout starts automatically at the start time (checked every 30 seconds).</span
+            >
+          </div>
+        }
+        @if (campaign.status === 'PENDING_APPROVAL') {
+          <div class="notice warn">
+            <mat-icon>how_to_reg</mat-icon>
+            <span>This rollout needs approval before it can start.</span>
+          </div>
+        }
+        @if (actionMessage) {
+          <div class="notice error" role="alert">
+            <mat-icon>error_outline</mat-icon>
+            <span>{{ actionMessage }}</span>
+          </div>
+        }
+      </div>
+
+      <div class="detail-layout">
+        <div class="main-column">
+          <!-- Progress -->
+          @if (report && report.totalDevices > 0) {
+            <section class="surface-panel">
+              <header class="panel-header">
+                <div>
+                  <h2>Progress</h2>
+                  <p>{{ progressLabel }}</p>
+                </div>
+                <span class="percent num">{{ pct(report.stats.success) | number: '1.0-0' }}%</span>
+              </header>
+              <div class="progress-bar" role="img" [attr.aria-label]="progressLabel">
+                <div class="segment success" [style.width.%]="pct(report.stats.success)"></div>
+                <div class="segment failed" [style.width.%]="pct(failedCount)"></div>
+                <div class="segment active" [style.width.%]="pct(activeCount)"></div>
+              </div>
+              <div class="legend">
+                <span><i class="key success"></i>Updated</span>
+                <span><i class="key failed"></i>Failed</span>
+                <span><i class="key active"></i>Sent / installing</span>
+                <span><i class="key"></i>Waiting</span>
+              </div>
+              <div class="tiles">
+                <div class="tile">
+                  <span class="label">Targeted</span>
+                  <span class="value num">{{ report.totalDevices }}</span>
+                </div>
+                <div class="tile success">
+                  <span class="label">Updated</span>
+                  <span class="value num">{{ report.stats.success }}</span>
+                </div>
+                <div class="tile active">
+                  <span class="label">Sent / installing</span>
+                  <span class="value num">{{ activeCount }}</span>
+                </div>
+                <div class="tile">
+                  <span class="label">Waiting for a later stage</span>
+                  <span class="value num">{{ report.stats.pending }}</span>
+                </div>
+                <div class="tile failed">
+                  <span class="label">Failed</span>
+                  <span class="value num">{{ failedCount }}</span>
+                </div>
+                @if (rollbackTotal) {
+                  <div class="tile">
+                    <span class="label">Rolled back</span>
+                    <span class="value num"
+                      >{{ report.rollbackStats.success }} / {{ rollbackTotal }}</span
+                    >
+                  </div>
+                }
+              </div>
+            </section>
+          }
+
+          @if (
+            report &&
+            report.totalDevices === 0 &&
+            campaign.status !== 'SCHEDULED' &&
+            campaign.status !== 'PENDING_APPROVAL'
+          ) {
+            <section class="surface-panel">
+              <app-state-panel
+                data-compact
+                icon="search_off"
+                title="No registered devices matched the target rules."
+              />
+            </section>
+          }
+
+          <!-- Stages -->
+          <section class="surface-panel">
+            <header class="panel-header">
+              <div>
+                <h2>Rollout stages</h2>
+                <p>Percentages are a running total of targeted devices.</p>
+              </div>
+            </header>
+            <ol class="stepper">
+              @for (stage of stageRows; track stage.stageNumber) {
+                <li class="step" [attr.data-state]="stage.state ?? 'WAITING'">
+                  <span class="step-marker" aria-hidden="true">
+                    @if (stage.state === 'COMPLETED') {
+                      <mat-icon>check</mat-icon>
+                    } @else {
+                      {{ stage.stageNumber }}
+                    }
+                  </span>
+                  <div class="step-body">
+                    <div class="step-title">
+                      <strong>{{ stage.stageName }}</strong>
+                      <app-status-badge
+                        [label]="stageStateLabel(stage.state)"
+                        [tone]="stageTone(stage.state)"
+                      />
+                    </div>
+                    <span class="step-meta">{{ stage.devicePercentage }}% of devices</span>
+                    <span class="step-meta">{{ pauseLabel(stage.pauseCondition) }}</span>
+                    @if (stage.devices !== undefined) {
+                      <span class="step-result num">
+                        {{ stage.success }}/{{ stage.devices }} updated
+                        @if (stage.failed) {
+                          <span class="failed-text">· {{ stage.failed }} failed</span>
+                        }
+                      </span>
+                    }
+                  </div>
+                </li>
+              }
+            </ol>
+          </section>
+
+          <!-- Devices -->
+          @if (report && report.deviceStatuses.length) {
+            <section class="surface-panel surface-panel--flush">
+              <header class="panel-header">
+                <div>
+                  <h2>Devices</h2>
+                  <p>{{ report.deviceStatuses.length }} devices in this campaign</p>
+                </div>
+                <div class="segmented" role="group" aria-label="Filter devices">
+                  @for (option of deviceFilters; track option.value) {
+                    <button
+                      type="button"
+                      [class.selected]="deviceFilter === option.value"
+                      [attr.aria-pressed]="deviceFilter === option.value"
+                      (click)="deviceFilter = option.value"
+                    >
+                      {{ option.label }}
+                      <span class="num">{{ deviceCount(option.value) }}</span>
+                    </button>
+                  }
+                </div>
+              </header>
+              @if (filteredDevices.length) {
+                <div class="table-scroll">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th scope="col">Device</th>
+                        <th scope="col">Stage</th>
+                        <th scope="col">Status</th>
+                        <th scope="col">Firmware</th>
+                        <th scope="col">Details</th>
+                        <th scope="col" class="cell-right">Last update</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      @for (device of filteredDevices; track device.deviceId) {
+                        <tr>
+                          <td class="mono nowrap">{{ device.deviceId }}</td>
+                          <td>{{ device.stageName }}</td>
+                          <td class="nowrap">
+                            <app-status-badge
+                              [status]="device.status"
+                              [label]="deviceStatusLabel(device.status)"
+                              [tone]="deviceTone(device.status)"
+                            />
+                            @if (device.rollbackStatus) {
+                              <app-status-badge
+                                class="rollback"
+                                [label]="rollbackLabel(device.rollbackStatus)"
+                                [tone]="rollbackTone(device.rollbackStatus)"
+                              />
+                            }
+                          </td>
+                          <td class="mono">
+                            v{{ device.firmwareVersion || device.previousFirmwareVersion || '?' }}
+                          </td>
+                          <td class="detail-text">{{ device.errorMessage || '' }}</td>
+                          <td
+                            class="cell-right nowrap muted"
+                            [matTooltip]="(device.lastUpdated | date: 'medium') ?? ''"
+                          >
+                            {{ device.lastUpdated | date: 'mediumTime' }}
+                          </td>
+                        </tr>
+                      }
+                    </tbody>
+                  </table>
+                </div>
+              } @else {
+                <app-state-panel data-compact title="No devices in this view." />
+              }
+            </section>
+          }
+        </div>
+
+        <aside class="side-column">
+          <!-- Summary -->
+          <section class="surface-panel">
+            <header class="panel-header"><h2>Campaign</h2></header>
+            <dl class="facts">
+              <dt>Firmware</dt>
+              <dd class="mono">{{ report?.firmwareLabel || campaign.firmwareId }}</dd>
+              <dt>Start time</dt>
+              <dd>
+                @if (campaign.scheduleAt) {
+                  {{ campaign.scheduleAt | date: 'medium' }}
+                  <span class="sub">{{ campaign.scheduleAt | relativeTime }}</span>
+                } @else {
+                  Not set
+                }
+              </dd>
+              @if (campaign.createdAt) {
+                <dt>Created</dt>
+                <dd>{{ campaign.createdAt | date: 'medium' }}</dd>
+              }
+              <dt>Stages</dt>
+              <dd>{{ stageRows.length }}</dd>
+            </dl>
+          </section>
+
+          <!-- Targeting -->
+          <section class="surface-panel">
+            <header class="panel-header">
+              <div>
+                <h2>Target devices</h2>
+                <p>A device must match every rule.</p>
+              </div>
+            </header>
+            <ul class="rules">
+              @for (rule of campaign.targetRules; track $index) {
+                <li>
+                  <span class="rule-type">{{ label(ruleTypes, rule.ruleType) }}</span>
+                  <span class="muted">{{ label(operators, rule.operator) }}</span>
+                  <code>{{ rule.value }}</code>
+                </li>
+              } @empty {
+                <li class="muted">No rules: all devices.</li>
+              }
+            </ul>
+          </section>
+
+          <!-- Safety -->
+          <section class="surface-panel">
+            <header class="panel-header"><h2>Safety settings</h2></header>
+            <dl class="facts">
+              <dt>Pause rollout at</dt>
+              <dd>{{ campaign.metadata?.['pauseOnErrorRate'] ?? '–' }}% failed</dd>
+              <dt>Auto rollback</dt>
+              <dd>{{ campaign.metadata?.['autoRollback'] ? 'On' : 'Off' }}</dd>
+              <dt>Retry failed</dt>
+              <dd>
+                @if (campaign.metadata?.['enableAutoRetry']) {
+                  Up to {{ campaign.metadata?.['retryAttempts'] ?? '?' }} times
+                } @else {
+                  Off
+                }
+              </dd>
+            </dl>
+          </section>
+
+          <!-- Activity -->
+          @if (report?.auditEntries?.length) {
+            <section class="surface-panel">
+              <header class="panel-header"><h2>Activity</h2></header>
+              <ol class="activity">
+                @for (entry of recentActivity; track entry.id) {
+                  <li [attr.data-event]="entry.eventType">
+                    <span class="activity-dot" aria-hidden="true"></span>
+                    <p>{{ describe(entry) }}</p>
+                    <span class="sub" [matTooltip]="(entry.timestamp | date: 'medium') ?? ''"
+                      >{{ entry.timestamp | relativeTime }} · {{ entry.actor }}</span
+                    >
+                  </li>
+                }
+              </ol>
+            </section>
+          }
+        </aside>
+      </div>
+    }
   `,
   styles: [
     `
-      .surface-panel {
-        margin-bottom: 16px;
-        padding: 16px;
-      }
-      .back-link {
-        font-size: 13px;
-      }
-      .state-panel {
-        align-items: center;
-        display: flex;
-        gap: 12px;
-        justify-content: center;
-        min-height: 140px;
-      }
-      .header-row {
-        align-items: flex-start;
+      .notices {
         display: grid;
-        gap: 16px;
-        grid-template-columns: 1fr auto;
-      }
-      .summary {
-        display: grid;
-        gap: 6px;
-      }
-      .campaign-actions {
-        display: flex;
         gap: 8px;
-        flex-wrap: wrap;
-        justify-content: flex-end;
-        max-width: 640px;
+        margin-bottom: 16px;
       }
-      .status-chip {
-        justify-self: start;
-        border-radius: 12px;
-        padding: 2px 12px;
-        font-weight: 600;
-        background: #e8eaed;
-      }
-      .status-chip[data-status='ACTIVE'] {
-        background: #d3e3fd;
-        color: #0b57d0;
-      }
-      .status-chip[data-status='PAUSED'] {
-        background: #fef7e0;
-        color: #8a5a00;
-      }
-      .status-chip[data-status='COMPLETED'] {
-        background: #e6f4ea;
-        color: #137333;
-      }
-      .status-chip[data-status='CANCELLED'] {
-        background: #fce8e6;
-        color: #b3261e;
+      .notices:empty {
+        display: none;
       }
       .notice {
-        align-items: center;
-        background: #f1f3f4;
-        border-radius: 8px;
         display: flex;
-        gap: 8px;
-        margin-top: 12px;
-        padding: 10px 12px;
+        align-items: center;
+        gap: 10px;
+        padding: 10px 14px;
+        border: 1px solid var(--app-info-bg);
+        border-radius: var(--app-radius);
+        background: var(--app-info-bg);
+        color: var(--app-info-fg);
       }
       .notice.warn {
-        background: #fef7e0;
+        border-color: #f5dc9b;
+        background: var(--app-warning-bg);
+        color: var(--app-warning-fg);
       }
       .notice.error {
-        background: #fce8e6;
+        border-color: #f4bfbb;
+        background: var(--app-danger-bg);
+        color: var(--app-danger-fg);
+      }
+      .detail-layout {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 340px;
+        gap: 16px;
+        align-items: start;
+      }
+      .main-column,
+      .side-column {
+        display: grid;
+        gap: 16px;
+        min-width: 0;
+      }
+      .main-column .surface-panel + .surface-panel,
+      .side-column .surface-panel + .surface-panel {
+        margin-top: 0;
+      }
+      .percent {
+        font-size: 1.5rem;
+        font-weight: 650;
       }
       .progress-bar {
-        background: #e8eaed;
-        border-radius: 6px;
         display: flex;
-        height: 12px;
+        height: 10px;
         overflow: hidden;
+        border-radius: 999px;
+        background: var(--app-neutral-bg);
       }
       .segment {
         transition: width 0.4s ease;
       }
-      .segment.success {
-        background: #1e8e3e;
+      .segment.success,
+      .key.success {
+        background: var(--app-success-dot);
       }
-      .segment.failed {
-        background: #d93025;
+      .segment.failed,
+      .key.failed {
+        background: var(--app-danger-dot);
       }
-      .segment.active {
-        background: #4285f4;
+      .segment.active,
+      .key.active {
+        background: var(--app-info-dot);
+      }
+      .legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px 16px;
+        margin-top: 8px;
+        color: var(--app-text-muted);
+        font-size: 0.75rem;
+      }
+      .legend span {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .key {
+        display: inline-block;
+        width: 8px;
+        height: 8px;
+        border-radius: 2px;
+        background: var(--app-neutral-bg);
+        box-shadow: inset 0 0 0 1px var(--app-border-strong);
+      }
+      .key.success,
+      .key.failed,
+      .key.active {
+        box-shadow: none;
       }
       .tiles {
         display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
         gap: 12px;
-        grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
         margin-top: 16px;
       }
       .tile {
-        border: 1px solid rgba(0, 0, 0, 0.08);
-        border-radius: 8px;
-        display: flex;
-        flex-direction: column;
+        display: grid;
+        gap: 2px;
         padding: 10px 12px;
+        border: 1px solid var(--app-border-color);
+        border-left: 3px solid var(--app-border-strong);
+        border-radius: var(--app-radius-sm);
+        background: var(--app-surface-muted);
+      }
+      .tile.success {
+        border-left-color: var(--app-success-dot);
+      }
+      .tile.failed {
+        border-left-color: var(--app-danger-dot);
+      }
+      .tile.active {
+        border-left-color: var(--app-info-dot);
+      }
+      .tile .label {
+        color: var(--app-text-muted);
+        font-size: 0.75rem;
       }
       .tile .value {
-        font-size: 24px;
-        font-weight: 600;
-      }
-      .tile .label,
-      .hint {
-        color: rgba(0, 0, 0, 0.62);
-        font-size: 12px;
+        font-size: 1.375rem;
+        font-weight: 650;
       }
       .tile.success .value {
-        color: #137333;
+        color: var(--app-success-fg);
       }
       .tile.failed .value,
       .failed-text {
-        color: #b3261e;
+        color: var(--app-danger-fg);
       }
       .tile.active .value {
-        color: #0b57d0;
+        color: var(--app-info-fg);
       }
-      .detail-table {
-        border-collapse: collapse;
-        width: 100%;
+      .stepper {
+        display: grid;
+        grid-auto-columns: minmax(180px, 1fr);
+        grid-auto-flow: column;
+        gap: 12px;
+        margin: 0;
+        padding: 0;
+        overflow-x: auto;
+        list-style: none;
       }
-      .detail-table th,
-      .detail-table td {
-        border-bottom: 1px solid rgba(0, 0, 0, 0.08);
-        padding: 8px 12px;
-        text-align: left;
+      .step {
+        position: relative;
+        display: grid;
+        grid-template-columns: auto 1fr;
+        gap: 10px;
+        padding: 12px;
+        border: 1px solid var(--app-border-color);
+        border-radius: var(--app-radius);
       }
-      .detail-table th {
-        text-transform: uppercase;
-        font-size: 12px;
-        color: rgba(0, 0, 0, 0.62);
+      .step[data-state='IN_PROGRESS'] {
+        border-color: var(--app-info-dot);
+        box-shadow: 0 0 0 3px var(--app-info-bg);
       }
-      .mono {
-        font-family: monospace;
+      .step-marker {
+        display: grid;
+        width: 28px;
+        height: 28px;
+        place-items: center;
+        border-radius: 50%;
+        background: var(--app-neutral-bg);
+        color: var(--app-neutral-fg);
+        font-size: 0.8125rem;
+        font-weight: 700;
+      }
+      .step[data-state='IN_PROGRESS'] .step-marker {
+        background: var(--app-info-dot);
+        color: #fff;
+      }
+      .step[data-state='COMPLETED'] .step-marker {
+        background: var(--app-success-dot);
+        color: #fff;
+      }
+      .step-marker mat-icon {
+        width: 18px;
+        height: 18px;
+        font-size: 18px;
+      }
+      .step-body {
+        display: grid;
+        gap: 2px;
+        min-width: 0;
+      }
+      .step-title {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+        margin-bottom: 2px;
+      }
+      .step-meta {
+        color: var(--app-text-muted);
+        font-size: 0.75rem;
+      }
+      .step-result {
+        margin-top: 4px;
+        font-size: 0.8125rem;
+        font-weight: 500;
+      }
+      .segmented {
+        display: inline-flex;
+        padding: 2px;
+        border: 1px solid var(--app-border-color);
+        border-radius: var(--app-radius);
+        background: var(--app-surface-muted);
+      }
+      .segmented button {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        height: 28px;
+        padding: 0 10px;
+        border: 0;
+        border-radius: var(--app-radius-sm);
+        background: transparent;
+        color: var(--app-text-muted);
+        font: inherit;
+        font-size: 0.8125rem;
+        cursor: pointer;
+      }
+      .segmented button.selected {
+        background: var(--app-surface);
+        box-shadow: var(--app-shadow);
+        color: var(--app-text);
+        font-weight: 600;
+      }
+      .segmented button:focus-visible {
+        outline: 2px solid var(--app-primary);
+      }
+      .segmented .num {
+        color: var(--app-text-subtle);
+        font-size: 0.75rem;
+      }
+      .rollback {
+        margin-left: 6px;
+      }
+      .detail-text {
+        color: var(--app-text-muted);
+        font-size: 0.8125rem;
       }
       .nowrap {
         white-space: nowrap;
       }
-      .detail-text {
-        color: rgba(0, 0, 0, 0.7);
-        font-size: 13px;
+      .facts {
+        display: grid;
+        grid-template-columns: 110px 1fr;
+        gap: 10px 12px;
+        margin: 0;
       }
-      .device-status[data-status='SUCCESS'] {
-        color: #137333;
+      .facts dt {
+        color: var(--app-text-muted);
+        font-size: 0.8125rem;
+      }
+      .facts dd {
+        margin: 0;
+        overflow-wrap: anywhere;
+      }
+      .sub {
+        display: block;
+        color: var(--app-text-subtle);
+        font-size: 0.75rem;
+      }
+      .rules {
+        display: grid;
+        gap: 8px;
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
+      .rules li {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        gap: 6px;
+        padding: 8px 10px;
+        border-radius: var(--app-radius-sm);
+        background: var(--app-surface-muted);
+      }
+      .rule-type {
         font-weight: 600;
       }
-      .device-status[data-status='FAILED'],
-      .device-status[data-status='PERMANENTLY_FAILED'] {
-        color: #b3261e;
-        font-weight: 600;
+      .rules code {
+        padding: 0 6px;
+        border: 1px solid var(--app-border-color);
+        border-radius: 4px;
+        background: var(--app-surface);
+        font-size: 0.8125rem;
       }
-      .device-status[data-status='IN_PROGRESS'],
-      .device-status[data-status='SCHEDULED'] {
-        color: #0b57d0;
+      .activity {
+        margin: 0;
+        padding: 0;
+        list-style: none;
       }
-      .rollback {
-        border-radius: 10px;
-        font-size: 12px;
-        margin-left: 6px;
-        padding: 1px 8px;
-        background: #fef7e0;
+      .activity li {
+        position: relative;
+        padding: 0 0 14px 20px;
       }
-      .rollback[data-rollback='SUCCESS'] {
-        background: #e6f4ea;
+      .activity li::before {
+        position: absolute;
+        top: 12px;
+        bottom: 0;
+        left: 4px;
+        width: 2px;
+        background: var(--app-border-color);
+        content: '';
+      }
+      .activity li:last-child::before {
+        display: none;
+      }
+      .activity-dot {
+        position: absolute;
+        top: 5px;
+        left: 0;
+        width: 10px;
+        height: 10px;
+        border-radius: 50%;
+        background: var(--app-info-dot);
+      }
+      .activity li[data-event='PAUSED'] .activity-dot,
+      .activity li[data-event='DEVICE_RETRIED'] .activity-dot {
+        background: var(--app-warning-dot);
+      }
+      .activity li[data-event='COMPLETED'] .activity-dot,
+      .activity li[data-event='STAGE_COMPLETED'] .activity-dot,
+      .activity li[data-event='ROLLBACK_COMPLETED'] .activity-dot {
+        background: var(--app-success-dot);
+      }
+      .activity li[data-event='ROLLBACK_FAILED'] .activity-dot {
+        background: var(--app-danger-dot);
+      }
+      .activity p {
+        margin: 0;
+        font-size: 0.8125rem;
+      }
+      .danger-item {
+        color: var(--app-danger-fg);
+      }
+      .danger-item mat-icon {
+        color: inherit;
+      }
+      @media (max-width: 1100px) {
+        .detail-layout {
+          grid-template-columns: 1fr;
+        }
       }
     `,
   ],
@@ -525,48 +863,61 @@ const REFRESH_MS = 2000;
 export class OtaUpdateDetailPageComponent implements OnInit, OnDestroy {
   private route = inject(ActivatedRoute);
   private api = inject(ApiService);
+  private confirm = inject(ConfirmService);
   // The portal runs without Zone.js: after async updates, tell Angular to re-render.
   private cdr = inject(ChangeDetectorRef);
   private refresh?: Subscription;
 
   readonly ruleTypes = RULE_TYPES;
   readonly operators = OPERATORS;
+  readonly deviceFilters: Array<{ value: DeviceFilter; label: string }> = [
+    { value: 'all', label: 'All' },
+    { value: 'failed', label: 'Failed' },
+    { value: 'active', label: 'In progress' },
+  ];
 
   campaign: CampaignDetail | null = null;
   report: CampaignReport | null = null;
   loading = false;
   error = false;
+  /** A background refresh failed: the data shown is from an earlier one. */
+  stale = false;
   actionMessage = '';
+  deviceFilter: DeviceFilter = 'all';
 
   ngOnInit(): void {
     this.loading = true;
-    // Poll while the page is open so device progress appears live.
-    this.refresh = timer(0, REFRESH_MS).subscribe(() => this.loadCampaign());
+    // Poll while the page is open so device progress appears live. Only the first load
+    // reports failures with a message; later ones show the "connection lost" notice.
+    this.refresh = timer(0, REFRESH_MS).subscribe((tick) => this.loadCampaign(tick > 0));
   }
 
   ngOnDestroy(): void {
     this.refresh?.unsubscribe();
   }
 
-  loadCampaign(): void {
+  loadCampaign(background = false): void {
     const campaignId = this.route.snapshot.paramMap.get('id');
     if (!campaignId) {
       this.error = true;
       return;
     }
+    const options = { silent: background };
     forkJoin({
-      campaign: this.api.get<CampaignDetail>(`campaigns/${campaignId}`),
-      report: this.api.get<CampaignReport>(`campaigns/${campaignId}/report`),
+      campaign: this.api.get<CampaignDetail>(`campaigns/${campaignId}`, undefined, options),
+      report: this.api.get<CampaignReport>(`campaigns/${campaignId}/report`, undefined, options),
     }).subscribe({
       next: ({ campaign, report }) => {
         this.campaign = campaign;
         this.report = report;
         this.loading = false;
         this.error = false;
+        this.stale = false;
         this.cdr.markForCheck();
       },
       error: () => {
         this.error = true;
+        this.stale = background && !!this.campaign;
         this.loading = false;
         this.cdr.markForCheck();
       },
@@ -589,7 +940,7 @@ export class OtaUpdateDetailPageComponent implements OnInit, OnDestroy {
   get rollbackable(): boolean {
     return !!this.report?.deviceStatuses.some(
       (device) =>
-        (device.status === 'FAILED' || device.status === 'PERMANENTLY_FAILED') &&
+        FAILED_STATUSES.includes(device.status) &&
         device.rollbackStatus !== 'SUCCESS' &&
         device.rollbackStatus !== 'PENDING',
     );
@@ -616,6 +967,17 @@ export class OtaUpdateDetailPageComponent implements OnInit, OnDestroy {
     return [...(this.report?.auditEntries ?? [])].reverse().slice(0, 15);
   }
 
+  get filteredDevices(): DeviceProgress[] {
+    const devices = this.report?.deviceStatuses ?? [];
+    return devices.filter((device) => this.matchesFilter(device, this.deviceFilter));
+  }
+
+  deviceCount(filterValue: DeviceFilter): number {
+    return (this.report?.deviceStatuses ?? []).filter((device) =>
+      this.matchesFilter(device, filterValue),
+    ).length;
+  }
+
   pct(count: number): number {
     return this.report?.totalDevices ? (count / this.report.totalDevices) * 100 : 0;
   }
@@ -632,8 +994,17 @@ export class OtaUpdateDetailPageComponent implements OnInit, OnDestroy {
     return CAMPAIGN_STATUS_LABELS[status] ?? status;
   }
 
+  campaignTone(status: string): StatusTone {
+    return CAMPAIGN_TONES[status] ?? 'neutral';
+  }
+
   deviceStatusLabel(status: string): string {
     return DEVICE_STATUS_LABELS[status] ?? status;
+  }
+
+  /** "Waiting for its stage" is normal, not a warning. */
+  deviceTone(status: string): StatusTone {
+    return status === 'PENDING' ? 'neutral' : statusTone(status);
   }
 
   stageStateLabel(state?: string): string {
@@ -642,10 +1013,22 @@ export class OtaUpdateDetailPageComponent implements OnInit, OnDestroy {
     return 'Not started';
   }
 
+  stageTone(state?: string): StatusTone {
+    if (state === 'COMPLETED') return 'success';
+    if (state === 'IN_PROGRESS') return 'info';
+    return 'neutral';
+  }
+
   rollbackLabel(status: string): string {
     if (status === 'SUCCESS') return 'Rolled back';
     if (status === 'FAILED') return 'Rollback failed';
     return 'Rolling back…';
+  }
+
+  rollbackTone(status: string): StatusTone {
+    if (status === 'SUCCESS') return 'success';
+    if (status === 'FAILED') return 'danger';
+    return 'warning';
   }
 
   describe(entry: AuditEntry): string {
@@ -687,10 +1070,6 @@ export class OtaUpdateDetailPageComponent implements OnInit, OnDestroy {
     }
   }
 
-  trackDevice(_: number, device: DeviceProgress): string {
-    return device.deviceId;
-  }
-
   pause(): void {
     this.act('pause');
   }
@@ -704,9 +1083,15 @@ export class OtaUpdateDetailPageComponent implements OnInit, OnDestroy {
   }
 
   cancel(): void {
-    if (!window.confirm('Cancel this campaign? Devices not yet updated will not receive it.'))
-      return;
-    this.act('cancel');
+    this.confirm
+      .confirm({
+        title: 'Cancel this campaign?',
+        message: 'Devices not yet updated will not receive it. This cannot be undone.',
+        confirmLabel: 'Cancel campaign',
+        destructive: true,
+      })
+      .pipe(filter(Boolean))
+      .subscribe(() => this.act('cancel'));
   }
 
   retry(): void {
@@ -714,7 +1099,22 @@ export class OtaUpdateDetailPageComponent implements OnInit, OnDestroy {
   }
 
   rollback(): void {
-    this.act('rollback', { deviceIds: [] });
+    this.confirm
+      .confirm({
+        title: 'Roll back failed devices?',
+        message:
+          'Devices that failed to update are sent the previous approved firmware of their model.',
+        confirmLabel: 'Roll back',
+        destructive: true,
+      })
+      .pipe(filter(Boolean))
+      .subscribe(() => this.act('rollback', { deviceIds: [] }));
+  }
+
+  private matchesFilter(device: DeviceProgress, filterValue: DeviceFilter): boolean {
+    if (filterValue === 'failed') return FAILED_STATUSES.includes(device.status);
+    if (filterValue === 'active') return ACTIVE_STATUSES.includes(device.status);
+    return true;
   }
 
   private act(action: string, body: object = {}): void {

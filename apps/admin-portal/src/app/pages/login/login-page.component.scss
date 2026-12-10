@@ -3,7 +3,9 @@
   min-height: 100vh;
   place-items: center;
   padding: 24px;
-  background: linear-gradient(135deg, #eef5ff 0%, #f8fbff 48%, #eef8f6 100%);
+  background:
+    radial-gradient(circle at 20% 15%, rgba(45, 116, 230, 0.35), transparent 45%),
+    radial-gradient(circle at 85% 90%, rgba(0, 109, 117, 0.3), transparent 40%), var(--app-nav-bg);
 }
 
 .login__panel {
@@ -11,10 +13,10 @@
   width: min(420px, 100%);
   gap: 18px;
   border: 1px solid var(--app-border-color);
-  border-radius: 8px;
-  background: #fff;
-  padding: 32px;
-  box-shadow: 0 16px 48px rgb(29 38 51 / 12%);
+  border-radius: var(--app-radius-lg);
+  background: var(--app-surface);
+  padding: 36px;
+  box-shadow: 0 24px 64px rgb(0 0 0 / 35%);
 }
 
 .login__brand {
@@ -22,10 +24,9 @@
   width: 44px;
   height: 44px;
   place-items: center;
-  border-radius: 8px;
-  background: #005cbb;
+  border-radius: var(--app-radius);
+  background: linear-gradient(135deg, #2d74e6, #0b5cd5);
   color: #fff;
-  font-weight: 700;
 }
 
 h1,
@@ -33,8 +34,14 @@ p {
   margin: 0;
 }
 
+h1 {
+  font-size: 1.375rem;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
 p {
-  color: #5b6678;
+  color: var(--app-text-muted);
 }
 
 .login__form {
@@ -62,8 +69,8 @@ p {
   align-items: center;
   gap: 8px;
   border-radius: 6px;
-  background: #fdecea;
-  color: #b3261e;
+  background: var(--app-danger-bg);
+  color: var(--app-danger-fg);
   padding: 10px 12px;
   font-size: 14px;
 }
@@ -79,6 +86,6 @@ p {
 
 .login__demo-label {
   width: 100%;
-  color: #5b6678;
+  color: var(--app-text-muted);
   font-size: 13px;
 }

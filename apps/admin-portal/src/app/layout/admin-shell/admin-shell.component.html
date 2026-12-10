@@ -1,37 +1,84 @@
+@let handset = (isHandset$ | async) ?? false;
+@let collapsed = navCollapsed() && !handset;
+@let user = currentUser$ | async;
+
 <mat-sidenav-container class="shell">
   <mat-sidenav
     #drawer
     class="shell__nav"
-    [fixedInViewport]="isHandset$ | async"
-    [mode]="(isHandset$ | async) ? 'over' : 'side'"
-    [opened]="(isHandset$ | async) === false"
+    [class.shell__nav--collapsed]="collapsed"
+    [fixedInViewport]="handset"
+    [mode]="handset ? 'over' : 'side'"
+    [opened]="!handset"
   >
-    <div class="shell__brand">
-      <span class="shell__brand-mark">DM</span>
-      <span>Admin Portal</span>
-    </div>
+    <a
+      class="shell__brand"
+      routerLink="/dashboard"
+      [attr.aria-label]="productName + ' Admin Console: go to dashboard'"
+      [matTooltip]="collapsed ? 'Dashboard' : ''"
+      matTooltipPosition="right"
+      (click)="closeNavigation(drawer)"
+    >
+      <span class="shell__brand-mark" aria-hidden="true"><mat-icon>hub</mat-icon></span>
+      @if (!collapsed) {
+        <span class="shell__brand-text">
+          <strong>{{ productName }}</strong>
+          <small>Admin Console</small>
+        </span>
+      }
+    </a>
 
-    <mat-nav-list aria-label="Admin navigation">
-      @for (item of navItems; track item.route) {
-        @if (hasPermission(item.permission)) {
-          <a
-            mat-list-item
-            [routerLink]="item.route"
-            routerLinkActive="shell__nav-item--active"
-            [routerLinkActiveOptions]="{ exact: item.route === '/dashboard' }"
-            (click)="closeNavigation(drawer)"
-          >
-            <mat-icon matListItemIcon>{{ item.icon }}</mat-icon>
-            <span matListItemTitle>{{ item.label }}</span>
-          </a>
+    <nav class="shell__nav-scroll" aria-label="Admin navigation">
+      @for (group of navGroups; track group.label) {
+        @let items = visibleItems(group);
+        @if (items.length) {
+          <div class="shell__nav-group">
+            @if (!collapsed) {
+              <span class="shell__nav-heading">{{ group.label }}</span>
+            }
+            @for (item of items; track item.route) {
+              <a
+                class="shell__nav-item"
+                [routerLink]="item.route"
+                routerLinkActive="shell__nav-item--active"
+                ariaCurrentWhenActive="page"
+                [routerLinkActiveOptions]="{ exact: item.route === '/dashboard' }"
+                [matTooltip]="collapsed ? item.label : ''"
+                matTooltipPosition="right"
+                (click)="closeNavigation(drawer)"
+              >
+                <mat-icon>{{ item.icon }}</mat-icon>
+                @if (!collapsed) {
+                  <span>{{ item.label }}</span>
+                }
+              </a>
+            }
+          </div>
         }
       }
-    </mat-nav-list>
+    </nav>
+
+    @if (!handset) {
+      <button
+        class="shell__collapse"
+        type="button"
+        (click)="toggleCollapsed()"
+        [attr.aria-label]="collapsed ? 'Expand navigation' : 'Collapse navigation'"
+        [attr.aria-expanded]="!collapsed"
+      >
+        <mat-icon>{{
+          collapsed ? 'keyboard_double_arrow_right' : 'keyboard_double_arrow_left'
+        }}</mat-icon>
+        @if (!collapsed) {
+          <span>Collapse</span>
+        }
+      </button>
+    }
   </mat-sidenav>
 
   <mat-sidenav-content class="shell__content">
-    <mat-toolbar class="shell__toolbar">
-      @if (isHandset$ | async) {
+    <header class="shell__toolbar">
+      @if (handset) {
         <button
           mat-icon-button
           type="button"
@@ -40,23 +87,70 @@
         >
           <mat-icon>menu</mat-icon>
         </button>
+        <span class="shell__title">{{ productName }}</span>
       }
 
-      <span class="shell__title">Device Management Admin</span>
+      @if (hasPermission('DEVICE_READ')) {
+        <form class="shell__search" role="search" (ngSubmit)="searchDevices()">
+          <mat-icon aria-hidden="true">search</mat-icon>
+          <input
+            #searchInput
+            type="search"
+            name="globalSearch"
+            placeholder="Search devices by serial number"
+            aria-label="Search devices by serial number"
+            autocomplete="off"
+            [ngModel]="searchTerm()"
+            (ngModelChange)="searchTerm.set($event)"
+          />
+          <kbd aria-hidden="true">{{ searchShortcut }}</kbd>
+        </form>
+      }
+
       <span class="shell__spacer"></span>
 
-      <button mat-button type="button" [matMenuTriggerFor]="userMenu">
-        <mat-icon>account_circle</mat-icon>
-        <span>{{ (currentUser$ | async)?.displayName ?? 'Admin' }}</span>
+      <span
+        class="shell__env"
+        [attr.data-env]="environmentName.toLowerCase()"
+        matTooltip="Environment"
+      >
+        {{ environmentName }}
+      </span>
+
+      <button
+        class="shell__user"
+        type="button"
+        [matMenuTriggerFor]="userMenu"
+        aria-label="Account menu"
+      >
+        <span class="shell__avatar" aria-hidden="true">{{ initials(user) }}</span>
+        <span class="shell__user-text">
+          <strong>{{ user?.displayName ?? 'Admin' }}</strong>
+          @if (roleLabel(user)) {
+            <small>{{ roleLabel(user) }}</small>
+          }
+        </span>
+        <mat-icon aria-hidden="true">expand_more</mat-icon>
       </button>
 
-      <mat-menu #userMenu="matMenu">
+      <mat-menu #userMenu="matMenu" xPosition="before">
+        <div class="shell__menu-identity" role="presentation">
+          <strong>{{ user?.displayName ?? 'Admin' }}</strong>
+          @if (user?.email) {
+            <span>{{ user?.email }}</span>
+          }
+        </div>
+        <mat-divider />
+        <a mat-menu-item routerLink="/settings">
+          <mat-icon>settings</mat-icon>
+          <span>Settings</span>
+        </a>
         <button mat-menu-item type="button" (click)="logout()">
           <mat-icon>logout</mat-icon>
           <span>Logout</span>
         </button>
       </mat-menu>
-    </mat-toolbar>
+    </header>
 
     <main class="shell__main">
       <router-outlet />

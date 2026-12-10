@@ -1,11 +1,23 @@
 import { AsyncPipe, DatePipe } from '@angular/common';
-import { Component, inject, OnInit } from '@angular/core';
+import { Component, DestroyRef, inject, OnInit } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
-import { RouterLink } from '@angular/router';
+import { MatPaginatorModule, PageEvent } from '@angular/material/paginator';
+import { MatProgressBarModule } from '@angular/material/progress-bar';
+import { MatTooltipModule } from '@angular/material/tooltip';
+import { ActivatedRoute, RouterLink } from '@angular/router';
 import { BehaviorSubject, finalize } from 'rxjs';
 import { ApiQueryParams, ApiService } from '../../core/http/api.service';
 import { NotificationService } from '../../core/notifications/notification.service';
 import { MaterialModule } from '../../shared/material/material.module';
+import {
+  PageHeaderComponent,
+  RelativeTimePipe,
+  StatePanelComponent,
+  UtcPipe,
+  StatusBadgeComponent,
+  humanizeStatus,
+} from '../../shared/ui';
 
 interface DeviceCertificateMetadata {
   readonly certificateId: string;
@@ -52,41 +64,65 @@ interface DevicesViewModel {
   readonly error: boolean;
 }
 
+const EMPTY_FILTERS: DeviceFilters = { serialNumber: '', firmwareVersion: '', status: '' };
+
+/**
+ * Device status is free text: registration sets ACTIVE and devices report values such as
+ * ONLINE or OFFLINE in heartbeats. These are always offered; other values are added once seen.
+ */
+const KNOWN_DEVICE_STATUSES = ['ACTIVE', 'ONLINE', 'OFFLINE'];
+
 @Component({
-  imports: [AsyncPipe, DatePipe, FormsModule, MaterialModule, RouterLink],
+  imports: [
+    AsyncPipe,
+    DatePipe,
+    FormsModule,
+    MaterialModule,
+    MatPaginatorModule,
+    MatProgressBarModule,
+    MatTooltipModule,
+    PageHeaderComponent,
+    RelativeTimePipe,
+    RouterLink,
+    StatePanelComponent,
+    StatusBadgeComponent,
+    UtcPipe,
+  ],
   selector: 'app-devices-page',
   styles: `
     .inventory-toolbar {
-      align-items: end;
+      align-items: center;
       display: grid;
       gap: 12px;
-      grid-template-columns: repeat(3, minmax(160px, 1fr)) auto auto;
-      margin-bottom: 16px;
+      grid-template-columns: minmax(220px, 1.4fr) repeat(2, minmax(160px, 1fr)) auto auto;
     }
 
-    .inventory-table-wrap {
-      overflow-x: auto;
-    }
-
-    .inventory-table {
-      border-collapse: collapse;
-      min-width: 960px;
+    .inventory-toolbar mat-form-field {
       width: 100%;
     }
 
-    .inventory-table th,
+    .inventory-panel {
+      position: relative;
+    }
+
+    .loading-bar {
+      position: absolute;
+      top: 0;
+      right: 0;
+      left: 0;
+      z-index: 2;
+    }
+
+    .inventory-table {
+      min-width: 1080px;
+    }
+
     .inventory-table td {
-      border-bottom: 1px solid rgba(0, 0, 0, 0.08);
-      padding: 12px;
-      text-align: left;
       white-space: nowrap;
     }
 
-    .inventory-table th {
-      color: rgba(0, 0, 0, 0.62);
-      font-size: 12px;
+    .serial-link {
       font-weight: 600;
-      text-transform: uppercase;
     }
 
     .inventory-footer {
@@ -95,27 +131,18 @@ interface DevicesViewModel {
       flex-wrap: wrap;
       gap: 12px;
       justify-content: space-between;
-      margin-top: 16px;
+      padding: 4px 8px 4px 20px !important;
     }
 
-    .pagination-actions {
+    .result-count {
+      color: var(--app-text-muted);
+      font-size: 0.8125rem;
+    }
+
+    .filter-summary {
       align-items: center;
       display: flex;
       gap: 8px;
-    }
-
-    .page-size {
-      width: 96px;
-    }
-
-    .state-panel {
-      align-items: center;
-      color: rgba(0, 0, 0, 0.62);
-      display: flex;
-      gap: 12px;
-      justify-content: center;
-      min-height: 160px;
-      text-align: center;
     }
 
     @media (max-width: 1100px) {
@@ -136,16 +163,31 @@ interface DevicesViewModel {
     }
   `,
   template: `
-    <section class="page-header">
-      <h1>Devices</h1>
-      <p>Inventory, search, filtering, and export for registered devices.</p>
-    </section>
-
     @if (vm$ | async; as vm) {
-      <section class="surface-panel">
-        <form class="inventory-toolbar" (ngSubmit)="applyFilters()">
-          <mat-form-field appearance="outline">
+      <app-page-header
+        title="Devices"
+        subtitle="Inventory of registered devices: search, filter and export."
+        [breadcrumbs]="[{ label: 'Fleet' }, { label: 'Devices' }]"
+      >
+        <button mat-stroked-button type="button" (click)="loadDevices()" [disabled]="vm.loading">
+          <mat-icon>refresh</mat-icon>
+          <span>Refresh</span>
+        </button>
+        <button mat-flat-button type="button" (click)="exportCsv()" [disabled]="vm.loading">
+          <mat-icon>download</mat-icon>
+          <span>Export CSV</span>
+        </button>
+      </app-page-header>
+
+      <section class="surface-panel surface-panel--flush inventory-panel">
+        @if (vm.loading && vm.items.length) {
+          <mat-progress-bar class="loading-bar" mode="indeterminate" />
+        }
+
+        <form class="panel-toolbar inventory-toolbar" (ngSubmit)="applyFilters()">
+          <mat-form-field appearance="outline" subscriptSizing="dynamic">
             <mat-label>Serial number</mat-label>
+            <mat-icon matPrefix>search</mat-icon>
             <input
               matInput
               name="serialNumber"
@@ -154,84 +196,123 @@ interface DevicesViewModel {
             />
           </mat-form-field>
 
-          <mat-form-field appearance="outline">
+          <mat-form-field appearance="outline" subscriptSizing="dynamic">
             <mat-label>Firmware version</mat-label>
             <input
               matInput
               name="firmwareVersion"
+              placeholder="e.g. 2.1.0"
               [ngModel]="vm.filters.firmwareVersion"
               (ngModelChange)="updateFilters({ firmwareVersion: $event })"
             />
           </mat-form-field>
 
-          <mat-form-field appearance="outline">
+          <mat-form-field appearance="outline" subscriptSizing="dynamic">
             <mat-label>Status</mat-label>
-            <input
-              matInput
+            <mat-select
               name="status"
               [ngModel]="vm.filters.status"
-              (ngModelChange)="updateFilters({ status: $event })"
-            />
+              (ngModelChange)="selectStatus($event)"
+            >
+              <mat-option value="">All statuses</mat-option>
+              @for (status of statusOptions(vm.filters.status); track status) {
+                <mat-option [value]="status">{{ statusLabel(status) }}</mat-option>
+              }
+            </mat-select>
           </mat-form-field>
 
-          <button mat-flat-button color="primary" type="submit" [disabled]="vm.loading">
-            <mat-icon>search</mat-icon>
-            <span>Search</span>
+          <button mat-flat-button type="submit" [disabled]="vm.loading">
+            <mat-icon>filter_list</mat-icon>
+            <span>Apply filters</span>
           </button>
 
-          <button mat-button type="button" (click)="exportCsv()" [disabled]="vm.loading">
-            <mat-icon>download</mat-icon>
-            <span>Export CSV</span>
+          <button
+            mat-button
+            type="button"
+            (click)="resetFilters()"
+            [disabled]="vm.loading || !hasFilters(vm.filters)"
+          >
+            Clear
           </button>
         </form>
 
-        @if (vm.loading) {
-          <div class="state-panel">
-            <mat-spinner diameter="32" />
-            <span>Loading devices</span>
-          </div>
+        @if (vm.loading && !vm.items.length) {
+          <app-state-panel kind="loading" title="Loading devices" />
         } @else if (vm.error) {
-          <div class="state-panel">
-            <span>Unable to load devices.</span>
-            <button mat-button type="button" (click)="loadDevices()">Retry</button>
-          </div>
+          <app-state-panel
+            kind="error"
+            title="Unable to load devices."
+            message="The device service did not respond. Check your connection and try again."
+          >
+            <button mat-stroked-button type="button" (click)="loadDevices()">Retry</button>
+          </app-state-panel>
         } @else if (vm.items.length === 0) {
-          <div class="state-panel">
-            <span>No devices found.</span>
-            <button mat-button type="button" (click)="resetFilters()">Reset filters</button>
-          </div>
+          <app-state-panel
+            icon="devices_other"
+            title="No devices found."
+            [message]="
+              hasFilters(vm.filters)
+                ? 'No device matches these filters.'
+                : 'Devices appear here once they register with the platform.'
+            "
+          >
+            @if (hasFilters(vm.filters)) {
+              <button mat-stroked-button type="button" (click)="resetFilters()">
+                Reset filters
+              </button>
+            }
+          </app-state-panel>
         } @else {
-          <div class="inventory-table-wrap">
-            <table class="inventory-table">
+          <div class="table-scroll">
+            <table class="data-table inventory-table">
               <thead>
                 <tr>
-                  <th>Serial number</th>
-                  <th>Model</th>
-                  <th>Firmware</th>
-                  <th>Owner</th>
-                  <th>Status</th>
-                  <th>Connectivity</th>
-                  <th>Last seen</th>
-                  <th>Onboarding</th>
-                  <th>Certificate</th>
-                  <th>Created</th>
+                  <th scope="col">Serial number</th>
+                  <th scope="col">Model</th>
+                  <th scope="col">Firmware</th>
+                  <th scope="col">Owner</th>
+                  <th scope="col">Status</th>
+                  <th scope="col">Connectivity</th>
+                  <th scope="col">Last seen</th>
+                  <th scope="col">Onboarding</th>
+                  <th scope="col">Certificate</th>
+                  <th scope="col">Created</th>
                 </tr>
               </thead>
               <tbody>
                 @for (device of vm.items; track device.id) {
                   <tr>
                     <td>
-                      <a [routerLink]="['/devices', device.serialNumber]">{{ device.serialNumber }}</a>
+                      <a
+                        class="mono serial-link"
+                        [routerLink]="['/devices', device.serialNumber]"
+                        >{{ device.serialNumber }}</a
+                      >
                     </td>
                     <td>{{ device.deviceModel }}</td>
-                    <td>{{ device.firmwareVersion }}</td>
+                    <td class="mono">{{ device.firmwareVersion }}</td>
                     <td>{{ device.customerId }}</td>
-                    <td>{{ device.status }}</td>
-                    <td>{{ device.connectivityStatus }}</td>
-                    <td>{{ device.lastSeenAt ? (device.lastSeenAt | date: 'medium') : 'Never' }}</td>
-                    <td>{{ device.onboardingStatus }}</td>
-                    <td>{{ device.certificate?.status ?? 'Not issued' }}</td>
-                    <td>{{ device.createdAt | date: 'medium' }}</td>
+                    <td><app-status-badge [status]="device.status" /></td>
+                    <td><app-status-badge [status]="device.connectivityStatus" /></td>
+                    <td>
+                      @if (device.lastSeenAt) {
+                        <span [matTooltip]="(device.lastSeenAt | utc | date: 'medium') ?? ''">{{
+                          device.lastSeenAt | relativeTime
+                        }}</span>
+                      } @else {
+                        <span class="muted">Never</span>
+                      }
+                    </td>
+                    <td><app-status-badge [status]="device.onboardingStatus" /></td>
+                    <td>
+                      <app-status-badge
+                        [status]="device.certificate?.status ?? 'NOT_ISSUED'"
+                        [label]="device.certificate ? null : 'Not issued'"
+                      />
+                    </td>
+                    <td [matTooltip]="(device.createdAt | utc | date: 'medium') ?? ''">
+                      {{ device.createdAt | utc | date: 'mediumDate' }}
+                    </td>
                   </tr>
                 }
               </tbody>
@@ -239,34 +320,20 @@ interface DevicesViewModel {
           </div>
         }
 
-        <div class="inventory-footer">
-          <span>Showing {{ vm.items.length }} of {{ vm.totalItems }} devices</span>
-          <div class="pagination-actions">
-            <mat-form-field class="page-size" appearance="outline">
-              <mat-label>Size</mat-label>
-              <input
-                matInput
-                type="number"
-                min="1"
-                max="100"
-                name="pageSize"
-                [ngModel]="vm.size"
-                (ngModelChange)="setPageSize($event)"
-              />
-            </mat-form-field>
-            <button mat-icon-button type="button" (click)="previousPage()" [disabled]="vm.loading || vm.page === 0">
-              <mat-icon>chevron_left</mat-icon>
-            </button>
-            <span>Page {{ vm.page + 1 }} of {{ Math.max(vm.totalPages, 1) }}</span>
-            <button
-              mat-icon-button
-              type="button"
-              (click)="nextPage()"
-              [disabled]="vm.loading || vm.page + 1 >= vm.totalPages"
-            >
-              <mat-icon>chevron_right</mat-icon>
-            </button>
-          </div>
+        <div class="panel-footer inventory-footer">
+          <span class="result-count num">
+            Showing {{ vm.items.length }} of {{ vm.totalItems }} devices
+          </span>
+          <mat-paginator
+            [length]="vm.totalItems"
+            [pageIndex]="vm.page"
+            [pageSize]="vm.size"
+            [pageSizeOptions]="pageSizeOptions"
+            [disabled]="vm.loading"
+            showFirstLastButtons
+            aria-label="Device pages"
+            (page)="onPage($event)"
+          />
         </div>
       </section>
     }
@@ -275,10 +342,14 @@ interface DevicesViewModel {
 export class DevicesPageComponent implements OnInit {
   private readonly api = inject(ApiService);
   private readonly notifications = inject(NotificationService);
-  protected readonly Math = Math;
+  private readonly route = inject(ActivatedRoute);
+  private readonly destroyRef = inject(DestroyRef);
+  protected readonly pageSizeOptions = [10, 20, 50, 100];
+  /** Status values seen in results, so unusual ones can be picked too. */
+  private readonly seenStatuses = new Set<string>();
   private readonly vmSubject = new BehaviorSubject<DevicesViewModel>({
     items: [],
-    filters: { serialNumber: '', firmwareVersion: '', status: '' },
+    filters: EMPTY_FILTERS,
     page: 0,
     size: 20,
     totalItems: 0,
@@ -290,20 +361,35 @@ export class DevicesPageComponent implements OnInit {
   readonly vm$ = this.vmSubject.asObservable();
 
   ngOnInit(): void {
-    this.loadDevices();
+    // The top-bar search links here with ?serialNumber=…, and can do so while the page is open.
+    // Coming back without the parameter (the Devices link in the sidebar) shows every device.
+    let firstVisit = true;
+    this.route.queryParamMap.pipe(takeUntilDestroyed(this.destroyRef)).subscribe((params) => {
+      const serialNumber = params.get('serialNumber');
+      if (serialNumber !== null) {
+        this.updateFilters({ ...EMPTY_FILTERS, serialNumber });
+      } else if (!firstVisit) {
+        this.updateFilters(EMPTY_FILTERS);
+      }
+      firstVisit = false;
+      this.loadDevices(0);
+    });
   }
 
   loadDevices(page = this.vmSubject.value.page): void {
     const nextPage = Math.max(0, page);
     this.vmSubject.next({ ...this.vmSubject.value, page: nextPage, loading: true, error: false });
     this.api
-      .get<DeviceInventoryResponse>('/devices', this.queryParams(nextPage, this.vmSubject.value.size))
+      .get<DeviceInventoryResponse>(
+        '/devices',
+        this.queryParams(nextPage, this.vmSubject.value.size),
+      )
       .pipe(finalize(() => this.vmSubject.next({ ...this.vmSubject.value, loading: false })))
       .subscribe({
         next: (response) =>
           this.vmSubject.next({
             ...this.vmSubject.value,
-            items: response.items,
+            items: this.rememberStatuses(response.items),
             page: response.page,
             size: response.size,
             totalItems: response.totalItems,
@@ -324,16 +410,42 @@ export class DevicesPageComponent implements OnInit {
     });
   }
 
+  /** The status filter applies as soon as a status is picked. */
+  selectStatus(status: string): void {
+    this.updateFilters({ status: status ?? '' });
+    this.loadDevices(0);
+  }
+
+  /** Known statuses, any others seen in results, and the current choice, in that order. */
+  statusOptions(current: string): string[] {
+    const options = new Set([...KNOWN_DEVICE_STATUSES, ...this.seenStatuses]);
+    if (current.trim()) options.add(current.trim().toUpperCase());
+    return [...options];
+  }
+
+  statusLabel(status: string): string {
+    return humanizeStatus(status);
+  }
+
+  hasFilters(filters: DeviceFilters): boolean {
+    return Object.values(filters).some((value) => value.trim() !== '');
+  }
+
   applyFilters(): void {
     this.loadDevices(0);
   }
 
   resetFilters(): void {
-    this.vmSubject.next({
-      ...this.vmSubject.value,
-      filters: { serialNumber: '', firmwareVersion: '', status: '' },
-    });
+    this.vmSubject.next({ ...this.vmSubject.value, filters: EMPTY_FILTERS });
     this.loadDevices(0);
+  }
+
+  onPage(event: PageEvent): void {
+    if (event.pageSize !== this.vmSubject.value.size) {
+      this.setPageSize(event.pageSize);
+    } else {
+      this.loadDevices(event.pageIndex);
+    }
   }
 
   setPageSize(value: number | string): void {
@@ -342,19 +454,19 @@ export class DevicesPageComponent implements OnInit {
     this.loadDevices(0);
   }
 
-  previousPage(): void {
-    this.loadDevices(this.vmSubject.value.page - 1);
-  }
-
-  nextPage(): void {
-    this.loadDevices(this.vmSubject.value.page + 1);
-  }
-
   exportCsv(): void {
     this.api.download('/devices/export', this.filterParams()).subscribe({
       next: (blob) => this.saveCsv(blob),
       error: () => this.notifications.showError('Unable to export devices.'),
     });
+  }
+
+  private rememberStatuses(items: readonly DeviceResponse[]): readonly DeviceResponse[] {
+    for (const item of items) {
+      const status = item.status?.trim().toUpperCase();
+      if (status) this.seenStatuses.add(status);
+    }
+    return items;
   }
 
   private queryParams(page: number, size: number): ApiQueryParams {

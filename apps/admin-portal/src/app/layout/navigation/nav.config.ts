@@ -1,11 +1,29 @@
-import { NavItem } from './nav-item.model';
+import { NavGroup, NavItem } from './nav-item.model';
 
-export const ADMIN_NAV_ITEMS: readonly NavItem[] = [
-  { label: 'Dashboard', icon: 'dashboard', route: '/dashboard' },
-  { label: 'Devices', icon: 'devices', route: '/devices', permission: 'DEVICE_READ' },
-  { label: 'Firmware', icon: 'memory', route: '/firmware' },
-  { label: 'OTA Updates', icon: 'system_update_alt', route: '/ota-updates' },
-  { label: 'Users', icon: 'group', route: '/users', permission: 'ROLE_MANAGE' },
-  { label: 'Audit Logs', icon: 'fact_check', route: '/audit-logs', permission: 'AUDIT_READ' },
-  { label: 'Settings', icon: 'settings', route: '/settings' },
+export const ADMIN_NAV_GROUPS: readonly NavGroup[] = [
+  {
+    label: 'Fleet',
+    items: [
+      { label: 'Dashboard', icon: 'space_dashboard', route: '/dashboard' },
+      { label: 'Devices', icon: 'devices_other', route: '/devices', permission: 'DEVICE_READ' },
+    ],
+  },
+  {
+    label: 'Software',
+    items: [
+      { label: 'Firmware', icon: 'memory', route: '/firmware' },
+      { label: 'OTA Updates', icon: 'system_update_alt', route: '/ota-updates' },
+    ],
+  },
+  {
+    label: 'Administration',
+    items: [
+      { label: 'Users', icon: 'group', route: '/users', permission: 'ROLE_MANAGE' },
+      { label: 'Audit Logs', icon: 'fact_check', route: '/audit-logs', permission: 'AUDIT_READ' },
+      { label: 'Settings', icon: 'settings', route: '/settings' },
+    ],
+  },
 ];
+
+/** Every nav item in order, for code that does not care about the groups. */
+export const ADMIN_NAV_ITEMS: readonly NavItem[] = ADMIN_NAV_GROUPS.flatMap((group) => group.items);

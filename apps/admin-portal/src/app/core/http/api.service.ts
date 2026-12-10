@@ -1,7 +1,8 @@
-import { HttpClient, HttpParams } from '@angular/common/http';
+import { HttpClient, HttpContext, HttpParams } from '@angular/common/http';
 import { inject, Injectable } from '@angular/core';
 import { Observable } from 'rxjs';
 import { environment } from '../../../environments/environment';
+import { SILENT_ERRORS } from './http-context';
 
 export type ApiQueryParams = Record<
   string,
@@ -13,8 +14,19 @@ export class ApiService {
   private readonly http = inject(HttpClient);
   private readonly baseUrl = environment.apiBaseUrl.replace(/\/$/, '');
 
-  get<TResponse>(path: string, params?: ApiQueryParams): Observable<TResponse> {
-    return this.http.get<TResponse>(this.url(path), { params: this.params(params) });
+  /**
+   * `options.silent`: for background polling; a failure shows no error message, because the
+   * page reports it itself.
+   */
+  get<TResponse>(
+    path: string,
+    params?: ApiQueryParams,
+    options?: { readonly silent?: boolean },
+  ): Observable<TResponse> {
+    return this.http.get<TResponse>(this.url(path), {
+      params: this.params(params),
+      context: new HttpContext().set(SILENT_ERRORS, options?.silent ?? false),
+    });
   }
 
   download(path: string, params?: ApiQueryParams): Observable<Blob> {
