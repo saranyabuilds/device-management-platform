@@ -32,3 +32,6 @@ Thumbs.db
 services/*/.mvn/apache-maven-*
 
 .angular
+
+# Local runtime data, such as firmware signing keys
+/.local/

@@ -1,20 +1,68 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { createHash, createSign, createVerify, generateKeyPairSync, randomUUID } from 'crypto';
+import {
+  createHash,
+  createPrivateKey,
+  createPublicKey,
+  createSign,
+  createVerify,
+  generateKeyPairSync,
+  randomUUID,
+} from 'crypto';
+import { SigningKey, SigningKeyStore } from './signing-key-store';
 
 @Injectable()
 export class CryptoService {
   private readonly logger = new Logger(CryptoService.name);
-  private privateKey: string;
-  private publicKey: string;
-  private publicKeyId: string;
+  private privateKey!: string;
+  private publicKey!: string;
+  private publicKeyId!: string;
   /** Every public key this service has signed with, so older firmware still verifies after rotation. */
   private readonly publicKeys = new Map<string, string>();
 
+  /** Set when keys are kept in FIRMWARE_SIGNING_KEY_DIR, so they survive restarts. */
+  private readonly keyStore?: SigningKeyStore;
+
+  /**
+   * Where the signing key comes from, in order:
+   * 1. FIRMWARE_SIGNING_KEY_DIR: keys kept in that folder, including rotated ones. The first
+   *    start saves FIRMWARE_SIGNING_PRIVATE_KEY there if set, otherwise a new key.
+   * 2. FIRMWARE_SIGNING_PRIVATE_KEY (and optional FIRMWARE_SIGNING_PUBLIC_KEY/_ID). Rotated keys
+   *    are lost on restart.
+   * 3. Neither: a throwaway key for local development. Firmware signed with it cannot be
+   *    verified after a restart.
+   */
   constructor() {
-    this.privateKey = process.env.FIRMWARE_SIGNING_PRIVATE_KEY || this.generateTestPrivateKey();
-    this.publicKey = process.env.FIRMWARE_SIGNING_PUBLIC_KEY || this.generateTestPublicKey();
-    this.publicKeyId = process.env.FIRMWARE_SIGNING_PUBLIC_KEY_ID || 'prod-key-2026-06';
-    this.publicKeys.set(this.publicKeyId, this.publicKey);
+    const keyDir = process.env.FIRMWARE_SIGNING_KEY_DIR;
+    const configuredKey = this.configuredKey();
+
+    if (keyDir) {
+      this.keyStore = new SigningKeyStore(keyDir);
+      const { current, publicKeys } = this.keyStore.load(
+        () => configuredKey ?? { publicKeyId: this.newKeyId(), ...this.generateKeyPair() },
+      );
+      this.useKey(current);
+      for (const [id, publicKey] of publicKeys) this.publicKeys.set(id, publicKey);
+      this.logger.log(
+        `Signing with ${current.publicKeyId}; ${publicKeys.size} key(s) in ${keyDir}`,
+      );
+      return;
+    }
+
+    if (configuredKey) {
+      this.useKey(configuredKey);
+      return;
+    }
+
+    this.useKey({
+      publicKeyId: `ephemeral-${randomUUID().slice(0, 8)}`,
+      ...this.generateKeyPair(),
+    });
+    if (process.env.NODE_ENV !== 'test') {
+      this.logger.warn(
+        'No signing key configured (FIRMWARE_SIGNING_KEY_DIR or FIRMWARE_SIGNING_PRIVATE_KEY): ' +
+          'using a throwaway key. Firmware uploaded now cannot be verified after a restart.',
+      );
+    }
   }
 
   /**
@@ -68,11 +116,10 @@ export class CryptoService {
 
   rotateSigningKey(actor = 'system'): { publicKeyId: string; publicKey: string } {
     const previousKeyId = this.publicKeyId;
-    const keyPair = this.generateKeyPair();
-    this.privateKey = keyPair.privateKey;
-    this.publicKey = keyPair.publicKey;
-    this.publicKeyId = `firmware-key-${randomUUID().slice(0, 8)}-${Date.now()}`;
-    this.publicKeys.set(this.publicKeyId, this.publicKey);
+    const key: SigningKey = { publicKeyId: this.newKeyId(), ...this.generateKeyPair() };
+    // Save before switching, so a key that could not be stored is never used to sign.
+    this.keyStore?.save(key);
+    this.useKey(key);
     this.logger.warn(
       `Firmware signing key rotated by ${actor}: ${previousKeyId} -> ${this.publicKeyId}`,
     );
@@ -92,30 +139,30 @@ export class CryptoService {
     }));
   }
 
-  private generateTestPrivateKey(): string {
-    if (!process.env.FIRMWARE_SIGNING_PRIVATE_KEY) {
-      const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
-      return privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
-    }
-    return process.env.FIRMWARE_SIGNING_PRIVATE_KEY;
+  private useKey(key: SigningKey): void {
+    this.privateKey = key.privateKey;
+    this.publicKey = key.publicKey;
+    this.publicKeyId = key.publicKeyId;
+    this.publicKeys.set(key.publicKeyId, key.publicKey);
   }
 
-  private generateTestPublicKey(): string {
-    if (!process.env.FIRMWARE_SIGNING_PUBLIC_KEY) {
-      return this.derivePublicKeyFromPrivate();
-    }
-    return process.env.FIRMWARE_SIGNING_PUBLIC_KEY;
+  /** The key given in FIRMWARE_SIGNING_PRIVATE_KEY, if any. */
+  private configuredKey(): SigningKey | undefined {
+    const privateKey = process.env.FIRMWARE_SIGNING_PRIVATE_KEY;
+    if (!privateKey) return undefined;
+    return {
+      publicKeyId: process.env.FIRMWARE_SIGNING_PUBLIC_KEY_ID || 'prod-key-2026-06',
+      privateKey,
+      publicKey:
+        process.env.FIRMWARE_SIGNING_PUBLIC_KEY ||
+        createPublicKey(createPrivateKey(privateKey))
+          .export({ type: 'spki', format: 'pem' })
+          .toString(),
+    };
   }
 
-  private derivePublicKeyFromPrivate(): string {
-    try {
-      const { createPrivateKey, createPublicKey } = require('crypto') as typeof import('crypto');
-      return createPublicKey(createPrivateKey(this.privateKey))
-        .export({ type: 'spki', format: 'pem' })
-        .toString();
-    } catch {
-      return '';
-    }
+  private newKeyId(): string {
+    return `firmware-key-${randomUUID().slice(0, 8)}-${Date.now()}`;
   }
 
   /**
