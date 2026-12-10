@@ -54,6 +54,13 @@ docs/
   development/
 ```
 
+## Design
+
+[docs/architecture/design-overview.md](docs/architecture/design-overview.md)
+describes every service, its API and data model, how OTA campaigns and rollback
+work, the deployment, and a ranked list of improvements. Keep it current: update
+it in the same pull request as any change it describes.
+
 ## Getting Started
 
 Node.js 22 is required for the Nx workspace. Use pnpm 9.15.9 or newer. Use
