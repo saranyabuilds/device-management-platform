@@ -1,0 +1,38 @@
+# Virtual device fleet for demos. Build from the repository root:
+#   docker build -f tools/device-simulator/Dockerfile .
+FROM node:22-alpine AS build
+
+WORKDIR /workspace
+
+ENV CI=true
+ENV NX_DAEMON=false
+ENV HUSKY=0
+ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+
+RUN corepack enable
+
+COPY package.json pnpm-lock.yaml .npmrc nx.json tsconfig.base.json ./
+# Same steps in every Node image, so the installed packages are built once and shared.
+RUN pnpm install --frozen-lockfile --ignore-scripts
+
+COPY tools/device-simulator tools/device-simulator
+RUN pnpm nx build device-simulator \
+  && cd dist/tools/device-simulator \
+  && echo "{\"private\":true,\"dependencies\":{\"mqtt\":\"$(node -p "require('/workspace/node_modules/mqtt/package.json').version")\"}}" > package.json
+
+FROM node:22-alpine
+
+WORKDIR /app
+
+ENV NODE_ENV=production
+# The control page must accept connections from outside the container.
+ENV OTA_AGENT_CONTROL_HOST=0.0.0.0
+
+COPY --from=build /workspace/dist/tools/device-simulator ./
+RUN npm install --omit=dev --no-audit --no-fund
+
+USER node
+
+EXPOSE 3010
+
+ENTRYPOINT ["node", "src/ota-agent.js"]

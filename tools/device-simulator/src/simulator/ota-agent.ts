@@ -48,6 +48,8 @@ export interface OtaAgentConfig {
   telemetryIntervalMs: number;
   /** Port of the local control page (0 disables it). */
   controlPort: number;
+  /** Address the control page listens on; 0.0.0.0 inside a container. */
+  controlHost: string;
 }
 
 export interface AgentDevice {
@@ -86,6 +88,7 @@ const defaults: OtaAgentConfig = {
   heartbeatIntervalMs: 15_000,
   telemetryIntervalMs: 5_000,
   controlPort: 3010,
+  controlHost: '127.0.0.1',
 };
 
 const usage = `Usage: pnpm simulate:ota -- [options]
@@ -100,6 +103,7 @@ const usage = `Usage: pnpm simulate:ota -- [options]
   --telemetry-interval <d>  how often devices send readings (default 5s)
   --heartbeat-interval <d>  how often devices send heartbeats (default 15s)
   --control-port <port>     local page to trigger alerts (default 3010, 0 = off)
+  --control-host <address>  address the control page listens on (default 127.0.0.1)
   --broker-url <url>        MQTT broker (default mqtt://localhost:1883)
   --device-api-url <url>    default http://localhost:8080
   --firmware-api-url <url>  default http://localhost:3001
@@ -117,6 +121,7 @@ export function parseOtaAgentConfig(
     firmwareApiUrl: env.OTA_AGENT_FIRMWARE_API_URL ?? defaults.firmwareApiUrl,
     email: env.OTA_AGENT_EMAIL ?? defaults.email,
     password: env.OTA_AGENT_PASSWORD ?? defaults.password,
+    controlHost: env.OTA_AGENT_CONTROL_HOST ?? defaults.controlHost,
   };
 
   for (let index = 0; index < argv.length; index += 1) {
@@ -175,6 +180,9 @@ export function parseOtaAgentConfig(
         break;
       case 'control-port':
         config.controlPort = Number(value);
+        break;
+      case 'control-host':
+        config.controlHost = value;
         break;
       case 'broker-url':
         config.brokerUrl = value;
@@ -418,7 +426,7 @@ export class OtaAgent {
     this.controlServer.on('error', (error) =>
       this.log(`! Control page not available on port ${this.config.controlPort}: ${error.message}`),
     );
-    this.controlServer.listen(this.config.controlPort, '127.0.0.1', () =>
+    this.controlServer.listen(this.config.controlPort, this.config.controlHost, () =>
       this.log(`Control page: http://localhost:${this.config.controlPort}`),
     );
   }
