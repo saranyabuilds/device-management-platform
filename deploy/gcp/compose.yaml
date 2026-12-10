@@ -1,0 +1,337 @@
+# Whole platform on one server, for demos. Started by deploy/gcp/setup.sh:
+#   docker compose -f deploy/gcp/compose.yaml --env-file <secrets file> up -d --build
+#
+# Only Caddy (ports 80/443) is reachable from the internet. Grafana, Prometheus, Jaeger and the
+# simulator's control page are published on the server's localhost only; open them through an
+# SSH tunnel (deploy/gcp/tunnel.sh). Paths are relative to this file.
+name: dmp-demo
+
+x-restart: &restart
+  restart: unless-stopped
+
+services:
+  # --- Entry point: HTTPS, admin portal and API routing --------------------------------------
+  caddy:
+    <<: *restart
+    image: caddy:2.8-alpine
+    environment:
+      SITE_HOST: ${SITE_HOST:?set SITE_HOST}
+    ports:
+      - '${HTTP_PORT:-80}:80'
+      - '${HTTPS_PORT:-443}:443'
+      - '${HTTPS_PORT:-443}:443/udp'
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      default:
+        # Containers reach MinIO through the same public name that download links use.
+        aliases:
+          - s3.${SITE_HOST}
+
+  admin-portal:
+    <<: *restart
+    build:
+      context: ../..
+      dockerfile: apps/admin-portal/Dockerfile
+    image: dmp-admin-portal:demo
+
+  # --- Platform services -------------------------------------------------------------------------
+  device-api:
+    <<: *restart
+    build:
+      context: ../../services/device-api
+    image: dmp-device-api:demo
+    environment:
+      POSTGRES_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-device_management}
+      POSTGRES_USER: ${POSTGRES_USER:-dmp_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      REDIS_URL: redis://redis:6379
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      MQTT_BROKER_URL: tcp://mqtt:1883
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET}
+      # The portal is served from this address; browsers send it as the Origin of API calls.
+      APP_CORS_ALLOWED_ORIGINS: https://${SITE_HOST}
+      ADMIN_USER_PASSWORD: ${ADMIN_USER_PASSWORD:?set ADMIN_USER_PASSWORD}
+      OPERATOR_USER_PASSWORD: ${OPERATOR_USER_PASSWORD:?set OPERATOR_USER_PASSWORD}
+      VIEWER_USER_PASSWORD: ${VIEWER_USER_PASSWORD:?set VIEWER_USER_PASSWORD}
+      TRACING_ENABLED: 'true'
+      TRACING_SAMPLING_PROBABILITY: '1.0'
+      OTEL_SERVICE_NAME: device-api
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://jaeger:4318/v1/traces
+      OTEL_RESOURCE_ATTRIBUTES: deployment.environment=demo
+      JAVA_TOOL_OPTIONS: -Xmx512m
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080 &&
+          printf "GET /actuator/health HTTP/1.0\r\n\r\n" >&3 && grep -q UP <&3'
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      mqtt:
+        condition: service_healthy
+
+  firmware-api:
+    <<: *restart
+    build:
+      context: ../..
+      dockerfile: apps/firmware-api/Dockerfile
+    image: dmp-firmware-api:demo
+    environment:
+      FIRMWARE_DATABASE_URL: &database-url postgresql://${POSTGRES_USER:-dmp_user}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-device_management}
+      CAMPAIGN_DATABASE_URL: *database-url
+      # Uploads and download links go through Caddy, so devices and browsers can open the links.
+      S3_ENDPOINT: ${S3_ENDPOINT:?set S3_ENDPOINT, normally https://s3.<SITE_HOST>}
+      AWS_REGION: us-east-1
+      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-firmware}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD}
+      FIRMWARE_S3_BUCKET: firmware-artifacts
+      PRESIGNED_URL_EXPIRATION_SECONDS: '900'
+      MQTT_BROKER_URL: mqtt://mqtt:1883
+      DEVICE_REGISTRY_URL: http://device-api:8080
+      DEVICE_REGISTRY_EMAIL: admin@example.com
+      DEVICE_REGISTRY_PASSWORD: ${ADMIN_USER_PASSWORD}
+      # Kept on the firmware_keys volume, so uploads stay verifiable across restarts.
+      FIRMWARE_SIGNING_KEY_DIR: /var/lib/firmware-api/keys
+    volumes:
+      - firmware_keys:/var/lib/firmware-api/keys
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mqtt:
+        condition: service_healthy
+      minio:
+        condition: service_started
+      device-api:
+        condition: service_healthy
+
+  telemetry-api:
+    <<: *restart
+    build:
+      context: ../..
+      dockerfile: apps/telemetry-api/Dockerfile
+    image: dmp-telemetry-api:demo
+    environment:
+      TELEMETRY_DATABASE_URL: *database-url
+      MQTT_BROKER_URL: mqtt://mqtt:1883
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      KAFKAJS_NO_PARTITIONER_WARNING: '1'
+      TELEMETRY_ONLINE_WINDOW_SECONDS: ${TELEMETRY_ONLINE_WINDOW_SECONDS:-90}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mqtt:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+
+  # Virtual devices. Updates to the versions in SIM_FAIL_VERSIONS fail, to demo a rollback.
+  device-simulator:
+    <<: *restart
+    build:
+      context: ../..
+      dockerfile: tools/device-simulator/Dockerfile
+    image: dmp-device-simulator:demo
+    command:
+      - --count=${SIM_COUNT:-10}
+      - --model=${SIM_MODEL:-SENSOR-HUB-X1}
+      - --firmware-version=${SIM_FIRMWARE_VERSION:-1.0.0}
+      - --fail-versions=${SIM_FAIL_VERSIONS:-2.2.0}
+      - --install-time=2s-6s
+    environment:
+      OTA_AGENT_BROKER_URL: mqtt://mqtt:1883
+      OTA_AGENT_DEVICE_API_URL: http://device-api:8080
+      OTA_AGENT_FIRMWARE_API_URL: http://firmware-api:3001
+      OTA_AGENT_EMAIL: admin@example.com
+      OTA_AGENT_PASSWORD: ${ADMIN_USER_PASSWORD}
+    ports:
+      - '127.0.0.1:${SIM_CONTROL_PORT:-3010}:3010'
+    depends_on:
+      device-api:
+        condition: service_healthy
+      firmware-api:
+        condition: service_healthy
+
+  # --- Infrastructure ----------------------------------------------------------------------------
+  postgres:
+    <<: *restart
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-device_management}
+      POSTGRES_USER: ${POSTGRES_USER:-dmp_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}']
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    <<: *restart
+    image: redis:7-alpine
+    command: ['redis-server', '--appendonly', 'yes']
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  kafka:
+    <<: *restart
+    image: confluentinc/cp-kafka:7.6.1
+    environment:
+      CLUSTER_ID: ${KAFKA_KRAFT_CLUSTER_ID:-MkU3OEVBNTcwNTJENDM2Qk}
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: 'true'
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_HEAP_OPTS: -Xms256m -Xmx512m
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    healthcheck:
+      test: ['CMD-SHELL', 'kafka-topics --bootstrap-server localhost:9092 --list >/dev/null 2>&1']
+      interval: 15s
+      timeout: 10s
+      retries: 12
+      start_period: 30s
+
+  # Anonymous MQTT is acceptable only because port 1883 is not published: just the containers
+  # on this server can connect. Real devices need TLS and per-device credentials.
+  mqtt:
+    <<: *restart
+    image: eclipse-mosquitto:2.0
+    volumes:
+      - ../../infra/mosquitto/config/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - mqtt_data:/mosquitto/data
+    healthcheck:
+      test:
+        ['CMD-SHELL', 'mosquitto_pub -h localhost -p 1883 -t dmp/healthcheck -m ok >/dev/null 2>&1']
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  # Firmware storage (S3 API). The KMS key enables the server-side encryption firmware-api asks for.
+  minio:
+    <<: *restart
+    image: bitnamilegacy/minio:2025.5.24
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-firmware}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+      MINIO_KMS_SECRET_KEY: ${MINIO_KMS_SECRET_KEY:?set MINIO_KMS_SECRET_KEY}
+      MINIO_DEFAULT_BUCKETS: firmware-artifacts
+    volumes:
+      - minio_data:/bitnami/minio/data
+
+  # --- Observability (reach through the SSH tunnel) ----------------------------------------------
+  grafana:
+    <<: *restart
+    image: grafana/grafana:11.2.2
+    environment:
+      # Anonymous admin is safe only because Grafana is published on the server's localhost.
+      GF_AUTH_ANONYMOUS_ENABLED: 'true'
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_AUTH_DISABLE_LOGIN_FORM: 'true'
+    ports:
+      - '127.0.0.1:${GRAFANA_PORT:-3000}:3000'
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ../../infra/observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ../../infra/observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      - loki
+      - prometheus
+      - jaeger
+
+  prometheus:
+    <<: *restart
+    image: prom/prometheus:v2.55.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+    ports:
+      - '127.0.0.1:${PROMETHEUS_PORT:-9090}:9090'
+    volumes:
+      - ../../infra/observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+
+  loki:
+    <<: *restart
+    image: grafana/loki:3.2.1
+    command: ['-config.file=/etc/loki/loki-config.yml']
+    volumes:
+      - ../../infra/observability/loki/loki-config.yml:/etc/loki/loki-config.yml:ro
+      - loki_data:/loki
+
+  promtail:
+    <<: *restart
+    image: grafana/promtail:3.2.1
+    command: ['-config.file=/etc/promtail/promtail-config.yml']
+    volumes:
+      - ../../infra/observability/promtail/promtail-config.yml:/etc/promtail/promtail-config.yml:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+    depends_on:
+      - loki
+
+  jaeger:
+    <<: *restart
+    image: jaegertracing/all-in-one:1.62.0
+    environment:
+      COLLECTOR_OTLP_ENABLED: 'true'
+    ports:
+      - '127.0.0.1:${JAEGER_UI_PORT:-16686}:16686'
+
+  kafka-exporter:
+    <<: *restart
+    image: danielqsj/kafka-exporter:v1.8.0
+    command: ['--kafka.server=kafka:9092', '--web.listen-address=:9308']
+    depends_on:
+      kafka:
+        condition: service_healthy
+
+  mqtt-exporter:
+    <<: *restart
+    image: sapcc/mosquitto-exporter:0.8.0
+    environment:
+      BROKER_ENDPOINT: tcp://mqtt:1883
+    depends_on:
+      mqtt:
+        condition: service_healthy
+
+volumes:
+  caddy_data:
+  caddy_config:
+  postgres_data:
+  redis_data:
+  kafka_data:
+  mqtt_data:
+  minio_data:
+  firmware_keys:
+  grafana_data:
+  prometheus_data:
+  loki_data:

@@ -1,0 +1,38 @@
+# Public entry point. Caddy gets HTTPS certificates from Let's Encrypt automatically for
+# SITE_HOST (for example 34-56-78-90.sslip.io, which resolves to the server's IP address).
+#
+# API routing matches apps/admin-portal/proxy.conf.json, which does the same job during local
+# development.
+
+{$SITE_HOST} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+
+	handle /api/v1/firmware* {
+		reverse_proxy firmware-api:3001
+	}
+	handle /api/v1/campaigns* {
+		reverse_proxy firmware-api:3001
+	}
+	handle /api/v1/telemetry* {
+		reverse_proxy telemetry-api:3002
+	}
+	# Everything else under /api/v1 (auth, devices, users, roles) belongs to device-api.
+	# Its /actuator endpoints are deliberately not routed.
+	handle /api/v1/* {
+		reverse_proxy device-api:8080
+	}
+	handle {
+		reverse_proxy admin-portal:8080
+	}
+}
+
+# Firmware downloads and uploads (MinIO). Download links are signed for this host name, and
+# Caddy passes the Host header through unchanged, so the signatures stay valid.
+s3.{$SITE_HOST} {
+	reverse_proxy minio:9000
+}
