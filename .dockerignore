@@ -1,0 +1,18 @@
+# Keep the build context small: dependencies and build output are recreated inside the image.
+**/node_modules
+dist
+tmp
+coverage
+.git
+.nx/cache
+.nx/workspace-data
+.angular
+**/.angular
+services/*/target
+
+# Never send secrets to the Docker daemon.
+.env
+.env.*
+!.env.example
+deploy/gcp/.env
+**/*.pem

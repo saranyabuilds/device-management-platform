@@ -1,51 +1,52 @@
-# Stage 1: Build
-FROM node:22-alpine AS builder
+# Build from the repository root:
+#   docker build -f apps/firmware-api/Dockerfile .
+FROM node:22-alpine AS build
 
-WORKDIR /build
+WORKDIR /workspace
 
-# Copy monorepo root files
-COPY package*.json pnpm-lock.yaml ./
-COPY tsconfig.base.json ./
-COPY nx.json ./
+ENV CI=true
+ENV NX_DAEMON=false
+ENV HUSKY=0
+ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 
-# Copy libs
-COPY libs ./libs
+RUN corepack enable
 
-# Copy firmware-api app
-COPY apps/firmware-api ./apps/firmware-api
+COPY package.json pnpm-lock.yaml .npmrc nx.json tsconfig.base.json ./
+# Same steps in every Node image, so the installed packages are built once and shared.
+RUN pnpm install --frozen-lockfile --ignore-scripts
 
-# Install dependencies
-RUN npm install -g pnpm && pnpm install --frozen-lockfile
+COPY libs libs
+COPY apps/firmware-api apps/firmware-api
+# Writes the bundle plus a package.json and lockfile listing only the packages it uses. The
+# generated list misses tslib (TypeScript's runtime helpers), so add it at the repo's version.
+RUN pnpm nx build firmware-api \
+  && cd dist/apps/firmware-api \
+  && npm pkg set "dependencies.tslib=$(node -p "require('/workspace/node_modules/tslib/package.json').version")" \
+  && pnpm install --lockfile-only --ignore-scripts
 
-# Build firmware-api
-RUN pnpm nx build firmware-api --configuration=production
-
-# Stage 2: Runtime
 FROM node:22-alpine
 
 WORKDIR /app
 
-# Install curl for health checks
-RUN apk add --no-cache curl
+ENV NODE_ENV=production
+ENV PORT=3001
+ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+# Signing keys live here; mount a volume so they survive restarts.
+ENV FIRMWARE_SIGNING_KEY_DIR=/var/lib/firmware-api/keys
 
-# Copy package files
-COPY package*.json pnpm-lock.yaml ./
+RUN corepack enable
 
-# Install production dependencies only
-RUN npm install -g pnpm && pnpm install --frozen-lockfile --prod
+COPY --from=build /workspace/dist/apps/firmware-api ./
+RUN pnpm install --prod --frozen-lockfile --ignore-scripts \
+  && mkdir -p "$FIRMWARE_SIGNING_KEY_DIR" \
+  && chown -R node:node "$FIRMWARE_SIGNING_KEY_DIR" \
+  && chmod 700 "$FIRMWARE_SIGNING_KEY_DIR"
 
-# Copy built application
-COPY --from=builder /build/dist/apps/firmware-api ./dist
-
-# Non-root user for security
-RUN addgroup -g 1001 nodejs && \
-    adduser -S nodejs -u 1001 && \
-    chown -R nodejs:nodejs /app
-USER nodejs
+USER node
 
 EXPOSE 3001
 
-HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-  CMD curl -f http://localhost:3001/health || exit 1
+HEALTHCHECK --interval=30s --timeout=3s --start-period=20s --retries=3 \
+  CMD wget -qO- http://127.0.0.1:3001/health || exit 1
 
-CMD ["node", "dist/main.js"]
+CMD ["node", "main.js"]
