@@ -53,12 +53,12 @@ export class CampaignController {
 
   @Post(':id/retry')
   async retry(@Param('id') id: string, @Body() request: RetryDevicesRequest) {
-    return this.campaignService.retryFailedDevices(id, request);
+    return this.campaignService.retryFailedDevices(id, request ?? { deviceIds: [] });
   }
 
   @Post(':id/rollback')
   async rollback(@Param('id') id: string, @Body() body: { deviceIds?: string[] }) {
-    return this.campaignService.rollbackFailedDevices(id, body.deviceIds);
+    return this.campaignService.rollbackFailedDevices(id, body?.deviceIds);
   }
 
   @Get(':id/audit')
@@ -96,6 +96,6 @@ export class CampaignController {
 
   @Post(':id/cancel')
   async cancel(@Param('id') id: string, @Body() body: { reason?: string }) {
-    return this.campaignService.cancelCampaign(id, 'system', body.reason);
+    return this.campaignService.cancelCampaign(id, 'system', body?.reason);
   }
 }
