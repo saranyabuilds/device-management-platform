@@ -14,7 +14,8 @@ describe('CampaignService', () => {
     getFirmwareHistory: jest.Mock;
   };
   let deviceRegistryService: { searchDevices: jest.Mock };
-  let mqttPublisher: { publishCommand: jest.Mock };
+  let mqttPublisher: { publishCommand: jest.Mock; setAcknowledgementCallback: jest.Mock };
+  let repository: { findAll: jest.Mock };
 
   beforeEach(async () => {
     firmwareService = {
@@ -27,6 +28,7 @@ describe('CampaignService', () => {
     };
     mqttPublisher = {
       publishCommand: jest.fn().mockResolvedValue(undefined),
+      setAcknowledgementCallback: jest.fn(),
     };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -48,6 +50,7 @@ describe('CampaignService', () => {
     }).compile();
 
     service = module.get<CampaignService>(CampaignService);
+    repository = module.get(CampaignRepositoryService);
   });
 
   it('publishes a signed OTA command with a firmware download URL', async () => {
@@ -439,6 +442,123 @@ describe('CampaignService', () => {
       expect(report?.deviceStatuses.find((d) => d.deviceId === 'SN-01')?.status).toBe(
         CampaignDeviceStatus.Failed,
       );
+    });
+
+    describe('automatic pause reason', () => {
+      const failedCount = async (id: string) => {
+        const report = await service.getCampaignReport(id);
+        return (report?.stats.failed ?? 0) + (report?.stats.permanentlyFailed ?? 0);
+      };
+
+      it('states the trigger, and nothing more while the counts are unchanged', async () => {
+        const campaign = await createStaged({ pauseOnErrorRate: 50 });
+        await service.triggerCampaign(campaign.id);
+        await service.handleDeviceAcknowledgment(campaign.id, 'SN-01', {
+          status: CampaignDeviceStatus.Failed,
+        });
+
+        const report = await service.getCampaignReport(campaign.id);
+        expect(report?.pauseReason).toBe(
+          'Paused automatically: 1 of 2 devices sent the update had failed (50%), ' +
+            'reaching the 50% threshold.',
+        );
+      });
+
+      it('keeps the reason in step with failures reported after the pause', async () => {
+        const campaign = await createStaged({ pauseOnErrorRate: 50 });
+        await service.triggerCampaign(campaign.id);
+        await service.handleDeviceAcknowledgment(campaign.id, 'SN-01', {
+          status: CampaignDeviceStatus.Failed,
+        });
+        // SN-02 was already installing when the campaign paused.
+        await service.handleDeviceAcknowledgment(campaign.id, 'SN-02', {
+          status: CampaignDeviceStatus.Failed,
+        });
+
+        const report = await service.getCampaignReport(campaign.id);
+        expect(await failedCount(campaign.id)).toBe(2);
+        expect(report?.pauseReason).toContain('1 of 2 devices sent the update had failed (50%)');
+        expect(report?.pauseReason).toContain('Since then, 2 of 2 have failed (100%).');
+        // The campaign list shows the same text.
+        const listed = (await service.listCampaigns()).find((c) => c.id === campaign.id);
+        expect(listed?.metadata?.pauseReason).toBe(report?.pauseReason);
+      });
+
+      it('updates the reason when failed devices are retried while paused', async () => {
+        const campaign = await createStaged({ pauseOnErrorRate: 50, retryAttempts: 3 });
+        await service.triggerCampaign(campaign.id);
+        for (const id of ['SN-01', 'SN-02']) {
+          await service.handleDeviceAcknowledgment(campaign.id, id, {
+            status: CampaignDeviceStatus.Failed,
+          });
+        }
+
+        await service.retryFailedDevices(campaign.id, { deviceIds: [] });
+
+        const report = await service.getCampaignReport(campaign.id);
+        expect(await failedCount(campaign.id)).toBe(0);
+        expect(report?.pauseReason).toContain('Since then, 0 of 2 have failed (0%).');
+      });
+
+      it('clears the trigger on resume and on a manual pause', async () => {
+        const campaign = await createStaged({ pauseOnErrorRate: 50 });
+        await service.triggerCampaign(campaign.id);
+        await service.handleDeviceAcknowledgment(campaign.id, 'SN-01', {
+          status: CampaignDeviceStatus.Failed,
+        });
+
+        await service.resumeCampaign(campaign.id);
+        await service.pauseCampaign(campaign.id);
+        await service.handleDeviceAcknowledgment(campaign.id, 'SN-02', {
+          status: CampaignDeviceStatus.Failed,
+        });
+
+        const report = await service.getCampaignReport(campaign.id);
+        expect(report?.pauseReason).toBe('Paused by an operator');
+      });
+
+      it('rebuilds a reason saved in the old format from the stored device results', async () => {
+        const statuses = Object.fromEntries(
+          Array.from({ length: 11 }, (_, i) => [
+            `SN-${i}`,
+            {
+              deviceId: `SN-${i}`,
+              campaignId: 'old',
+              currentStageId: 'stage-1',
+              status: i === 0 ? CampaignDeviceStatus.Scheduled : CampaignDeviceStatus.Failed,
+              retryCount: 1,
+              stageAttempts: 1,
+              lastUpdated: '2026-12-07T21:29:00.000Z',
+            },
+          ]),
+        );
+        repository.findAll.mockResolvedValue([
+          {
+            id: 'old',
+            name: 'CMP3',
+            status: CampaignStatus.Paused,
+            stages: [],
+            targetRules: [],
+            totalDevices: 11,
+            deviceStatuses: statuses,
+            auditEntries: [],
+            metadata: {
+              pauseOnErrorRate: 10,
+              pauseReason:
+                'Paused automatically: 2 of 11 updated devices failed (18%), threshold is 10%',
+            },
+          },
+        ]);
+
+        await service.onModuleInit();
+        service.onModuleDestroy();
+
+        const report = await service.getCampaignReport('old');
+        expect(report?.pauseReason).toBe(
+          'Paused automatically: 2 of 11 devices sent the update had failed (18%), ' +
+            'reaching the 10% threshold. Since then, 10 of 11 have failed (91%).',
+        );
+      });
     });
   });
 });

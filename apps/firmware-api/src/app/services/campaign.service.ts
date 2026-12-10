@@ -96,6 +96,20 @@ const FAILED_STATUSES = new Set<CampaignDeviceStatus>([
   CampaignDeviceStatus.PermanentlyFailed,
 ]);
 
+/** What made a campaign pause itself: the failure counts at that moment and the threshold. */
+interface AutoPauseTrigger {
+  failed: number;
+  dispatched: number;
+  threshold: number;
+}
+
+/** Pause reasons written before the trigger was stored (read back to rebuild the text). */
+const LEGACY_AUTO_PAUSE =
+  /^Paused automatically: (\d+) of (\d+) updated devices failed \(\d+%\), threshold is ([\d.]+)%(?:\. Automatic rollback not possible: (.*))?$/;
+
+const percent = (part: number, whole: number) =>
+  whole > 0 ? ((part / whole) * 100).toFixed(0) : '0';
+
 @Injectable()
 export class CampaignService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(CampaignService.name);
@@ -141,6 +155,7 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
         ),
         auditEntries: campaign.auditEntries ?? [],
       });
+      this.refreshAutoPauseReason(this.campaigns.get(campaign.id) as StoredCampaign);
     }
     this.logger.log(`Loaded ${campaigns.length} campaigns from the database`);
   }
@@ -264,7 +279,12 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
     campaign.status = CampaignStatus.Paused;
     campaign.pausedAt = new Date().toISOString();
     campaign.updatedAt = campaign.pausedAt;
-    campaign.metadata = { ...campaign.metadata, pauseReason: 'Paused by an operator' };
+    campaign.metadata = {
+      ...campaign.metadata,
+      pauseReason: 'Paused by an operator',
+      autoPause: null,
+      autoRollbackError: null,
+    };
     this.audit(campaign, 'PAUSED', { manual: true });
     this.campaigns.set(id, campaign);
     await this.persistCampaign(campaign);
@@ -284,7 +304,13 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
     }
     campaign.status = CampaignStatus.Active;
     campaign.updatedAt = new Date().toISOString();
-    campaign.metadata = { ...campaign.metadata, pauseReason: null, autoRollbackTriggered: false };
+    campaign.metadata = {
+      ...campaign.metadata,
+      pauseReason: null,
+      autoPause: null,
+      autoRollbackError: null,
+      autoRollbackTriggered: false,
+    };
     this.audit(campaign, 'RESUMED', {});
 
     if (campaign.awaitingStageIndex !== undefined) {
@@ -485,6 +511,7 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
       deviceIds: retriedIds,
       resetRetryCounter: request.resetRetryCounter ?? false,
     });
+    this.refreshAutoPauseReason(campaign);
     campaign.updatedAt = new Date().toISOString();
     this.campaigns.set(id, campaign);
     await this.persistCampaign(campaign);
@@ -665,6 +692,8 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
     await this.checkErrorThreshold(campaign);
     await this.checkStageProgression(campaign);
     this.checkCampaignCompletion(campaign);
+    // Late results (devices that were already installing when it paused) change the counts.
+    this.refreshAutoPauseReason(campaign);
     await this.persistCampaign(campaign);
   }
 
@@ -708,12 +737,9 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
     campaign.status = CampaignStatus.Paused;
     campaign.pausedAt = new Date().toISOString();
     campaign.updatedAt = campaign.pausedAt;
-    campaign.metadata = {
-      ...campaign.metadata,
-      pauseReason:
-        `Paused automatically: ${failed} of ${dispatched.length} updated devices failed ` +
-        `(${failureRate.toFixed(0)}%), threshold is ${threshold}%`,
-    };
+    const trigger: AutoPauseTrigger = { failed, dispatched: dispatched.length, threshold };
+    campaign.metadata = { ...campaign.metadata, autoPause: trigger, autoRollbackError: null };
+    this.refreshAutoPauseReason(campaign);
     this.audit(campaign, 'PAUSED', { automatic: true, failureRate, threshold });
     this.logger.warn(`Campaign ${campaign.id} paused: failure rate ${failureRate.toFixed(1)}%`);
     await this.persistCampaign(campaign);
@@ -724,13 +750,57 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
         await this.rollbackFailedDevices(campaign.id);
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
-        campaign.metadata = {
-          ...campaign.metadata,
-          pauseReason: `${campaign.metadata.pauseReason}. Automatic rollback not possible: ${reason}`,
-        };
+        campaign.metadata = { ...campaign.metadata, autoRollbackError: reason };
+        this.refreshAutoPauseReason(campaign);
         this.logger.warn(`Automatic rollback for campaign ${campaign.id} failed: ${reason}`);
       }
     }
+  }
+
+  /**
+   * Keep the automatic pause reason in step with the device results. It states what triggered
+   * the pause and, once more results arrive (devices already installing, retries), the counts
+   * now, so it matches the campaign's progress figures.
+   */
+  private refreshAutoPauseReason(campaign: StoredCampaign): void {
+    if (campaign.status !== CampaignStatus.Paused) return;
+    const metadata = campaign.metadata ?? {};
+    let trigger = metadata.autoPause as AutoPauseTrigger | null | undefined;
+    let rollbackError = metadata.autoRollbackError as string | null | undefined;
+
+    if (!trigger) {
+      const legacy = LEGACY_AUTO_PAUSE.exec(String(metadata.pauseReason ?? ''));
+      if (!legacy) return;
+      trigger = {
+        failed: Number(legacy[1]),
+        dispatched: Number(legacy[2]),
+        threshold: Number(legacy[3]),
+      };
+      rollbackError = legacy[4] ?? null;
+    }
+
+    const dispatched = Array.from(campaign.deviceStatuses.values()).filter(
+      (status) => status.status !== CampaignDeviceStatus.Pending,
+    );
+    const failedNow = dispatched.filter((status) => FAILED_STATUSES.has(status.status)).length;
+
+    let reason =
+      `Paused automatically: ${trigger.failed} of ${trigger.dispatched} devices sent the ` +
+      `update had failed (${percent(trigger.failed, trigger.dispatched)}%), reaching the ` +
+      `${trigger.threshold}% threshold.`;
+    if (failedNow !== trigger.failed || dispatched.length !== trigger.dispatched) {
+      reason +=
+        ` Since then, ${failedNow} of ${dispatched.length} have failed ` +
+        `(${percent(failedNow, dispatched.length)}%).`;
+    }
+    if (rollbackError) reason += ` Automatic rollback not possible: ${rollbackError}`;
+
+    campaign.metadata = {
+      ...metadata,
+      autoPause: trigger,
+      autoRollbackError: rollbackError ?? null,
+      pauseReason: reason,
+    };
   }
 
   /**
@@ -769,6 +839,8 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
       campaign.awaitingStageIndex = nextIndex;
       campaign.metadata = {
         ...campaign.metadata,
+        autoPause: null,
+        autoRollbackError: null,
         pauseReason:
           `Stage "${stage.stageName}" finished (${succeeded}/${stageDevices.length} updated). ` +
           `Click Resume to start "${nextStage.stageName}".`,
