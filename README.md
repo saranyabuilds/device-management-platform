@@ -149,6 +149,9 @@ Build Docker images locally:
 ```bash
 docker build -f apps/admin-portal/Dockerfile -t admin-portal:local .
 docker build -f services/device-api/Dockerfile -t device-api:local services/device-api
+docker build -f apps/firmware-api/Dockerfile -t firmware-api:local .
+docker build -f apps/telemetry-api/Dockerfile -t telemetry-api:local .
+docker build -f tools/device-simulator/Dockerfile -t device-simulator:local .
 ```
 
 Start local infrastructure containers:
@@ -162,6 +165,11 @@ docker compose ps
 See [docs/development/local-containers.md](docs/development/local-containers.md)
 for PostgreSQL, Redis, Kafka, MQTT, optional app containers, connection strings,
 smoke checks, and reset commands.
+
+### Demo deployment on Google Cloud
+
+To run the whole platform on one Google Cloud server for a demo (free with the trial credit),
+run `deploy/gcp/deploy.sh`. See [deploy/gcp/README.md](deploy/gcp/README.md).
 
 ## CI/CD
 
