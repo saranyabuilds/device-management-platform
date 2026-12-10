@@ -27,7 +27,12 @@ describe('OTA agent', () => {
       telemetryIntervalMs: 5000,
       heartbeatIntervalMs: 15000,
       controlPort: 3010,
+      controlHost: '127.0.0.1',
     });
+    expect(parseOtaAgentConfig([], { OTA_AGENT_CONTROL_HOST: '0.0.0.0' }).controlHost).toBe(
+      '0.0.0.0',
+    );
+    expect(parseOtaAgentConfig(['--control-host', '0.0.0.0'], {}).controlHost).toBe('0.0.0.0');
     expect(
       parseOtaAgentConfig(['--telemetry-interval', '2s', '--control-port', '0'], {}),
     ).toMatchObject({ telemetryIntervalMs: 2000, controlPort: 0 });
