@@ -303,6 +303,10 @@ services:
     image: jaegertracing/all-in-one:1.62.0
     environment:
       COLLECTOR_OTLP_ENABLED: 'true'
+      # Jaeger keeps traces in memory with no limit by default; after a few days it used 5.6 GB
+      # of this 8 GB server and pushed every other service into swap.
+      MEMORY_MAX_TRACES: '20000'
+    mem_limit: 768m
     ports:
       - '127.0.0.1:${JAEGER_UI_PORT:-16686}:16686'
 

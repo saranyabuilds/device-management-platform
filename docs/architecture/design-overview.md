@@ -1,6 +1,6 @@
 # Device Management Platform — Design Overview and Low-Level Design
 
-Last updated: 2026-12-10 (portal redesign, campaign pause reason)
+Last updated: 2026-12-14
 
 > This file is the source of truth for the platform's design. Update it in the same commit as any change to behaviour, APIs, data model, configuration, deployment or the improvement list. See "Keeping this document current" at the end.
 
@@ -225,7 +225,7 @@ telemetry-api turns device heartbeats and metrics into the fleet view: online co
 - **Online**: a device is online if its last heartbeat arrived within 90 seconds (`TELEMETRY_ONLINE_WINDOW_SECONDS`), measured on the server clock.
 - **Firmware distribution**: count of devices per latest reported version.
 - **Latest state**: the last known value of each metric per device, so a heartbeat without battery data does not erase the last battery reading.
-- **Recent telemetry**: the newest 50 events.
+- **Recent telemetry**: the newest 50 events, kept in a list that is updated as each reading arrives, so a summary request does no sorting and stays fast however much history is held.
 
 ### Alert rules
 
@@ -241,6 +241,7 @@ Alerts are computed on every summary request from the latest state; they are not
 
 ### Design notes
 
+- Each device keeps its last 1,000 readings in memory (`TELEMETRY_MEMORY_RECORDS`) for the history endpoint; the full 30 days is in Postgres. An earlier version kept 50,000 per device and sorted all of them on every summary request, which made the dashboard take over a second to load after a few days.
 - Latest state and heartbeat times are held in memory, so the online count starts from zero after a restart until devices report again.
 - An earlier version consumed its own Kafka messages in a loop; the source header now prevents that.
 
@@ -340,16 +341,17 @@ The platform runs on a developer laptop for development and on one Google Cloud 
 
 ### Google Cloud demo
 
-| Item           | Choice                                                                                                  |
-| -------------- | ------------------------------------------------------------------------------------------------------- |
-| Server         | One e2-standard-2 VM (2 vCPU, 8 GB), Ubuntu 24.04, 30 GB disk, 4 GB swap, us-central1-a                 |
-| Address        | Static IP; site name `<ip-with-dashes>.sslip.io`                                                        |
-| HTTPS          | Caddy reverse proxy with automatic Let's Encrypt certificates                                           |
-| Open ports     | 80 and 443; SSH (22) from the project's default firewall rule                                           |
-| Secrets        | Generated on first run into `/opt/dmp-demo/demo.env` (mode 600): JWT secret, user passwords, MinIO keys |
-| Browser origin | device-api allows the site address through `APP_CORS_ALLOWED_ORIGINS`                                   |
-| Signing keys   | Docker volume `firmware_keys`                                                                           |
-| Cost           | About $55 a month running, about $1.80 a day; covered by the $300 trial credit                          |
+| Item           | Choice                                                                                                                                    |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| Server         | One e2-standard-2 VM (2 vCPU, 8 GB), Ubuntu 24.04, 30 GB disk, 4 GB swap, us-central1-a                                                   |
+| Address        | Static IP; site name `<ip-with-dashes>.sslip.io`                                                                                          |
+| HTTPS          | Caddy reverse proxy with automatic Let's Encrypt certificates                                                                             |
+| Open ports     | 80 and 443; SSH (22) from the project's default firewall rule                                                                             |
+| Secrets        | Generated on first run into `/opt/dmp-demo/demo.env` (mode 600): JWT secret, user passwords, MinIO keys                                   |
+| Browser origin | device-api allows the site address through `APP_CORS_ALLOWED_ORIGINS`                                                                     |
+| Signing keys   | Docker volume `firmware_keys`                                                                                                             |
+| Memory limits  | Jaeger keeps at most 20,000 traces, capped at 768 MB; without it, Jaeger grew to 5.6 GB in 3 days and pushed the other services into swap |
+| Cost           | About $55 a month running, about $1.80 a day; covered by the $300 trial credit                                                            |
 
 ### Request routing (Caddy)
 

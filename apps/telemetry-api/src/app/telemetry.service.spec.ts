@@ -107,4 +107,25 @@ describe('TelemetryService', () => {
       jest.useRealTimers();
     }
   });
+  it('lists the newest 50 readings first, even when they arrive out of order', async () => {
+    for (let minute = 0; minute < 60; minute++) {
+      await service.ingest({
+        deviceId: `SN-${minute % 3}`,
+        timestamp: `2026-12-07T10:${String(minute).padStart(2, '0')}:00.000Z`,
+        payload: { battery: 80 },
+      });
+    }
+    await service.ingest({
+      deviceId: 'SN-LATE',
+      timestamp: '2026-12-07T10:30:30.000Z',
+      payload: { battery: 80 },
+    });
+
+    const recent = service.getSummary().recentTelemetry;
+    expect(recent).toHaveLength(50);
+    expect(recent[0].timestamp).toBe('2026-12-07T10:59:00.000Z');
+    expect(recent.some((record) => record.deviceId === 'SN-LATE')).toBe(true);
+    const timestamps = recent.map((record) => record.timestamp);
+    expect([...timestamps].sort().reverse()).toEqual(timestamps);
+  });
 });

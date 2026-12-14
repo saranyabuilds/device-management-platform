@@ -29,7 +29,12 @@ export class TelemetryService implements OnModuleInit, OnModuleDestroy {
   /** A device counts as online if it sent a heartbeat within this window. */
   private readonly onlineWindowMs =
     Number(process.env.TELEMETRY_ONLINE_WINDOW_SECONDS ?? 90) * 1000;
-  private readonly maxMemoryRecords = Number(process.env.TELEMETRY_MEMORY_RECORDS ?? 50_000);
+  /** Recent history kept in memory per device; the full history is in Postgres. */
+  private readonly maxMemoryRecords = Number(process.env.TELEMETRY_MEMORY_RECORDS ?? 1_000);
+  /** The newest readings across the fleet, newest first, kept as they arrive so the summary
+   * does not have to sort every stored record. */
+  private readonly recent: TelemetryRecord[] = [];
+  private static readonly RECENT_LIMIT = 50;
   private readonly retentionDays = Number(process.env.TELEMETRY_RETENTION_DAYS ?? 30);
   private mqttClient: MqttClient | null = null;
   private kafkaProducer: Producer | null = null;
@@ -204,6 +209,7 @@ export class TelemetryService implements OnModuleInit, OnModuleDestroy {
     history.push(record);
     if (history.length > this.maxMemoryRecords) history.shift();
     this.records.set(record.deviceId, history);
+    this.addToRecent(record);
 
     const previous = this.latestState.get(record.deviceId);
     const merged: TelemetryRecord = { ...previous, ...definedFields(record) } as TelemetryRecord;
@@ -250,6 +256,14 @@ export class TelemetryService implements OnModuleInit, OnModuleDestroy {
     return record;
   }
 
+  private addToRecent(record: TelemetryRecord): void {
+    let index = 0;
+    while (index < this.recent.length && this.recent[index].timestamp > record.timestamp) index++;
+    if (index >= TelemetryService.RECENT_LIMIT) return;
+    this.recent.splice(index, 0, record);
+    if (this.recent.length > TelemetryService.RECENT_LIMIT) this.recent.pop();
+  }
+
   getDeviceHistory(deviceId: string, limit = 100): TelemetryRecord[] {
     return (this.records.get(deviceId) ?? []).slice(-Math.max(1, limit)).reverse();
   }
@@ -262,7 +276,6 @@ export class TelemetryService implements OnModuleInit, OnModuleDestroy {
     healthAlerts: Array<{ deviceId: string; severity: 'WARNING' | 'CRITICAL'; reason: string }>;
     recentTelemetry: TelemetryRecord[];
   } {
-    const all = Array.from(this.records.values()).flat();
     const latest = this.latestState;
     const now = Date.now();
     let onlineDeviceCount = 0;
@@ -301,7 +314,7 @@ export class TelemetryService implements OnModuleInit, OnModuleDestroy {
       totalDevicesReporting: latest.size,
       firmwareDistribution,
       healthAlerts,
-      recentTelemetry: all.sort((a, b) => b.timestamp.localeCompare(a.timestamp)).slice(0, 50),
+      recentTelemetry: [...this.recent],
     };
   }
 
