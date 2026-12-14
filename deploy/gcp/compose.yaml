@@ -101,7 +101,7 @@ services:
       PRESIGNED_URL_EXPIRATION_SECONDS: '900'
       MQTT_BROKER_URL: mqtt://mqtt:1883
       DEVICE_REGISTRY_URL: http://device-api:8080
-      # Same secret as device-api: firmware-api checks sign-in tokens to record who did what.
+      # Same secret as device-api: firmware-api checks sign-in tokens on every request.
       JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET}
       DEVICE_REGISTRY_EMAIL: admin@example.com
       DEVICE_REGISTRY_PASSWORD: ${ADMIN_USER_PASSWORD}
@@ -131,6 +131,8 @@ services:
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       KAFKAJS_NO_PARTITIONER_WARNING: '1'
       TELEMETRY_ONLINE_WINDOW_SECONDS: ${TELEMETRY_ONLINE_WINDOW_SECONDS:-90}
+      # Same secret as device-api: every telemetry-api request except health needs a sign-in token.
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET}
     depends_on:
       postgres:
         condition: service_healthy

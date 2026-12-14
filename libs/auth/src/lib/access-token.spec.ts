@@ -78,4 +78,14 @@ describe('accessTokenSettingsFromEnv', () => {
   it('refuses a secret shorter than 32 bytes', () => {
     expect(() => accessTokenSettingsFromEnv({ JWT_SECRET: 'short' })).toThrow('at least 32 bytes');
   });
+
+  it('refuses to start in production without a secret, rather than use the public default', () => {
+    expect(() => accessTokenSettingsFromEnv({ NODE_ENV: 'production' })).toThrow(
+      'JWT_SECRET must be set in production',
+    );
+    const secret = 'a-production-secret-of-at-least-32-bytes';
+    expect(accessTokenSettingsFromEnv({ NODE_ENV: 'production', JWT_SECRET: secret }).secret).toBe(
+      secret,
+    );
+  });
 });

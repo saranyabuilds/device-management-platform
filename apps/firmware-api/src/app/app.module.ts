@@ -1,4 +1,5 @@
-import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
+import { Module } from '@nestjs/common';
+import { AccessControlModule } from '@device-management-platform/auth';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { FirmwareController } from './controllers/firmware.controller';
@@ -13,11 +14,10 @@ import { FirmwareRepositoryService } from './services/firmware.repository';
 import { CampaignRepositoryService } from './services/campaign.repository';
 import { AuditService } from './services/audit.service';
 import { AuditController } from './controllers/audit.controller';
-import { AuthContextMiddleware } from './auth/auth-context.middleware';
-import { PermissionGuard } from './auth/permission.guard';
 
 @Module({
-  imports: [],
+  // Every route needs a device-api access token unless marked @Public() (see libs/auth).
+  imports: [AccessControlModule],
   controllers: [AppController, FirmwareController, CampaignController, AuditController],
   providers: [
     AppService,
@@ -30,12 +30,6 @@ import { PermissionGuard } from './auth/permission.guard';
     FirmwareRepositoryService,
     CampaignRepositoryService,
     AuditService,
-    PermissionGuard,
   ],
 })
-export class AppModule implements NestModule {
-  configure(consumer: MiddlewareConsumer): void {
-    // Every route: records who made each request (see AuthContextMiddleware).
-    consumer.apply(AuthContextMiddleware).forRoutes('*');
-  }
-}
+export class AppModule {}

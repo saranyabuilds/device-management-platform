@@ -11,9 +11,9 @@ import { requestContext } from './request-context';
 
 /**
  * Reads the device-api access token, when a request carries one, so actions are recorded against
- * the real user. A request without a token still goes through (devices and the simulator call
- * this service without one); a request with a bad or expired token is refused with 401, which
- * makes the portal renew its session and retry.
+ * the real user. A request with a bad or expired token is refused with 401, which makes the
+ * portal renew its session and retry. A request without a token is passed on with no user, and
+ * AccessGuard refuses it unless the route is @Public().
  */
 @Injectable()
 export class AuthContextMiddleware implements NestMiddleware {

@@ -1,5 +1,5 @@
 import { AuditService } from '../services/audit.service';
-import { requestContext } from '../auth/request-context';
+import { requestContext } from '@device-management-platform/auth';
 import { Test, TestingModule } from '@nestjs/testing';
 import { FirmwareController } from './firmware.controller';
 import { FirmwareService } from '../services/firmware.service';

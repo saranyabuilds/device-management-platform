@@ -4,6 +4,7 @@ import { FormsModule } from '@angular/forms';
 import { MatTooltipModule } from '@angular/material/tooltip';
 import { filter } from 'rxjs';
 import { MaterialModule } from '../../shared/material/material.module';
+import { AuthService } from '../../core/auth/auth.service';
 import { ApiService } from '../../core/http/api.service';
 import { NotificationService } from '../../core/notifications/notification.service';
 import { ConfirmService } from '../../shared/ui/confirm-dialog.component';
@@ -86,7 +87,7 @@ interface FirmwareItem {
                       />
                     </td>
                     <td class="cell-actions">
-                      @if (!item.isApproved) {
+                      @if (!item.isApproved && canApprove) {
                         <button mat-flat-button type="button" (click)="approve(item)">
                           Approve
                         </button>
@@ -118,47 +119,49 @@ interface FirmwareItem {
       </section>
 
       <aside class="side-column">
-        <section class="surface-panel">
-          <header class="panel-header">
-            <div>
-              <h2>Upload firmware</h2>
-              <p>New uploads must be approved before they can be distributed.</p>
-            </div>
-          </header>
-          <form class="upload-form" (ngSubmit)="upload()">
-            <mat-form-field appearance="outline" subscriptSizing="dynamic">
-              <mat-label>Model ID</mat-label>
-              <input matInput [(ngModel)]="modelId" name="modelId" required />
-            </mat-form-field>
-            <mat-form-field appearance="outline" subscriptSizing="dynamic">
-              <mat-label>Semantic version</mat-label>
-              <input matInput [(ngModel)]="version" name="version" placeholder="1.2.3" required />
-            </mat-form-field>
-            <label class="file-drop" [class.file-drop--chosen]="selectedFile">
-              <mat-icon aria-hidden="true">{{
-                selectedFile ? 'description' : 'upload_file'
-              }}</mat-icon>
-              <span>
-                @if (selectedFile) {
-                  <strong>{{ selectedFile.name }}</strong>
-                  <small>{{ formatBytes(selectedFile.size) }} · click to change</small>
-                } @else {
-                  <strong>Choose firmware image</strong>
-                  <small>Binary file, signed by the build pipeline</small>
-                }
-              </span>
-              <input type="file" class="sr-only" (change)="selectFile($event)" />
-            </label>
-            <button
-              mat-flat-button
-              type="submit"
-              [disabled]="!modelId || !version || !selectedFile || uploading"
-            >
-              <mat-icon>cloud_upload</mat-icon>
-              <span>{{ uploading ? 'Uploading…' : 'Upload' }}</span>
-            </button>
-          </form>
-        </section>
+        @if (canUpload) {
+          <section class="surface-panel">
+            <header class="panel-header">
+              <div>
+                <h2>Upload firmware</h2>
+                <p>New uploads must be approved before they can be distributed.</p>
+              </div>
+            </header>
+            <form class="upload-form" (ngSubmit)="upload()">
+              <mat-form-field appearance="outline" subscriptSizing="dynamic">
+                <mat-label>Model ID</mat-label>
+                <input matInput [(ngModel)]="modelId" name="modelId" required />
+              </mat-form-field>
+              <mat-form-field appearance="outline" subscriptSizing="dynamic">
+                <mat-label>Semantic version</mat-label>
+                <input matInput [(ngModel)]="version" name="version" placeholder="1.2.3" required />
+              </mat-form-field>
+              <label class="file-drop" [class.file-drop--chosen]="selectedFile">
+                <mat-icon aria-hidden="true">{{
+                  selectedFile ? 'description' : 'upload_file'
+                }}</mat-icon>
+                <span>
+                  @if (selectedFile) {
+                    <strong>{{ selectedFile.name }}</strong>
+                    <small>{{ formatBytes(selectedFile.size) }} · click to change</small>
+                  } @else {
+                    <strong>Choose firmware image</strong>
+                    <small>Binary file, signed by the build pipeline</small>
+                  }
+                </span>
+                <input type="file" class="sr-only" (change)="selectFile($event)" />
+              </label>
+              <button
+                mat-flat-button
+                type="submit"
+                [disabled]="!modelId || !version || !selectedFile || uploading"
+              >
+                <mat-icon>cloud_upload</mat-icon>
+                <span>{{ uploading ? 'Uploading…' : 'Upload' }}</span>
+              </button>
+            </form>
+          </section>
+        }
 
         <section class="surface-panel">
           <header class="panel-header">
@@ -177,10 +180,12 @@ interface FirmwareItem {
           } @else {
             <p class="muted">Key details are not available.</p>
           }
-          <button mat-stroked-button type="button" class="rotate-button" (click)="rotateKey()">
-            <mat-icon>autorenew</mat-icon>
-            <span>Rotate signing key</span>
-          </button>
+          @if (canRotateKey) {
+            <button mat-stroked-button type="button" class="rotate-button" (click)="rotateKey()">
+              <mat-icon>autorenew</mat-icon>
+              <span>Rotate signing key</span>
+            </button>
+          }
         </section>
       </aside>
     </div>
@@ -268,10 +273,15 @@ interface FirmwareItem {
 })
 export class FirmwarePageComponent implements OnInit {
   private api = inject(ApiService);
+  private auth = inject(AuthService);
   private confirm = inject(ConfirmService);
   private notifications = inject(NotificationService);
   // The portal runs without Zone.js: after async updates, tell Angular to re-render.
   private cdr = inject(ChangeDetectorRef);
+
+  readonly canUpload = this.auth.hasPermission('FIRMWARE_WRITE');
+  readonly canApprove = this.auth.hasPermission('RELEASE_APPROVE');
+  readonly canRotateKey = this.auth.hasPermission('SIGNING_KEY_MANAGE');
 
   firmware: FirmwareItem[] = [];
   keyInfo: { publicKeyId: string; algorithm: string } | null = null;

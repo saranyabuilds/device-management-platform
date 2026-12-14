@@ -5,7 +5,7 @@ import { DeviceRegistryService } from './device-registry.service';
 import { MqttPublisherService } from './mqtt-publisher.service';
 import { CampaignRepositoryService } from './campaign.repository';
 import { AuditService } from './audit.service';
-import { requestContext } from '../auth/request-context';
+import { requestContext } from '@device-management-platform/auth';
 import { CampaignDeviceStatus, CampaignStatus } from '@device-management-platform/firmware-domain';
 
 describe('CampaignService', () => {

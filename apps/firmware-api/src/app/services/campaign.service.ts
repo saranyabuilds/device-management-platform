@@ -21,7 +21,7 @@ import { DeviceRegistryService } from './device-registry.service';
 import { MqttPublisherService } from './mqtt-publisher.service';
 import { CampaignRepositoryService } from './campaign.repository';
 import { AuditService } from './audit.service';
-import { currentActor } from '../auth/request-context';
+import { currentActor } from '@device-management-platform/auth';
 
 interface DeviceStatus {
   deviceId: string;

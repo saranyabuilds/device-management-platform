@@ -45,19 +45,25 @@ pnpm nx run firmware-api:db:seed
 ## Testing the API
 
 ```bash
+# Sign in to device-api (every firmware-api endpoint except health and the public keys needs it)
+TOKEN=$(curl -s http://localhost:8080/api/v1/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"email":"admin@example.com","password":"ChangeMe123!"}' | jq -r .accessToken)
+
 # Upload firmware
-curl -X POST http://localhost:3000/api/v1/firmware/upload \
+curl -X POST http://localhost:3001/api/v1/firmware/upload \
   -F "modelId=device-x1" \
   -F "version=1.0.0" \
   -F "file=@firmware.bin" \
-  -H "Authorization: Bearer test-token"
+  -H "Authorization: Bearer $TOKEN"
 
 # Get latest firmware
-curl http://localhost:3000/api/v1/firmware/model/device-x1/latest
+curl http://localhost:3001/api/v1/firmware/model/device-x1/latest \
+  -H "Authorization: Bearer $TOKEN"
 
 # Get download URL
-curl -X GET http://localhost:3000/api/v1/firmware/{firmware-id}/download-url \
-  -H "Authorization: Bearer test-token"
+curl http://localhost:3001/api/v1/firmware/{firmware-id}/download-url \
+  -H "Authorization: Bearer $TOKEN"
 ```
 
 ## Monitoring

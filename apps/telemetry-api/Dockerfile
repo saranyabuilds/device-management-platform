@@ -15,6 +15,7 @@ COPY package.json pnpm-lock.yaml .npmrc nx.json tsconfig.base.json ./
 # Same steps in every Node image, so the installed packages are built once and shared.
 RUN pnpm install --frozen-lockfile --ignore-scripts
 
+COPY libs libs
 COPY apps/telemetry-api apps/telemetry-api
 # Writes the bundle plus a package.json and lockfile listing only the packages it uses. The
 # generated list misses tslib (TypeScript's runtime helpers), so add it at the repo's version.

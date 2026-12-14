@@ -4,6 +4,7 @@ import com.devicemanagement.deviceapi.persistence.RoleEntity;
 import com.devicemanagement.deviceapi.persistence.RoleRepository;
 import jakarta.annotation.PostConstruct;
 import java.util.Arrays;
+import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -35,30 +36,33 @@ public class RoleManagementService {
               UserRole.SUPER_ADMIN,
               "Super Admin",
               "Full platform administration",
-              Set.of(
-                  Permission.DEVICE_READ,
-                  Permission.DEVICE_WRITE,
-                  Permission.USER_READ,
-                  Permission.USER_WRITE,
-                  Permission.ROLE_MANAGE,
-                  Permission.AUDIT_READ)),
+              EnumSet.allOf(Permission.class)),
           systemRole(
               UserRole.ADMIN,
               "Admin",
               "Administrative access without role ownership",
-              Set.of(
-                  Permission.DEVICE_READ,
-                  Permission.DEVICE_WRITE,
-                  Permission.USER_READ,
-                  Permission.USER_WRITE,
-                  Permission.AUDIT_READ)),
+              EnumSet.complementOf(EnumSet.of(Permission.ROLE_MANAGE))),
           systemRole(
               UserRole.OPERATOR,
               "Operator",
-              "Device operations access",
-              Set.of(Permission.DEVICE_READ, Permission.DEVICE_WRITE)),
+              "Device, firmware and campaign operations; releases need an approver",
+              Set.of(
+                  Permission.DEVICE_READ,
+                  Permission.DEVICE_WRITE,
+                  Permission.FIRMWARE_READ,
+                  Permission.FIRMWARE_WRITE,
+                  Permission.CAMPAIGN_READ,
+                  Permission.CAMPAIGN_WRITE,
+                  Permission.TELEMETRY_READ)),
           systemRole(
-              UserRole.VIEWER, "Viewer", "Read-only device access", Set.of(Permission.DEVICE_READ)));
+              UserRole.VIEWER,
+              "Viewer",
+              "Read-only access",
+              Set.of(
+                  Permission.DEVICE_READ,
+                  Permission.FIRMWARE_READ,
+                  Permission.CAMPAIGN_READ,
+                  Permission.TELEMETRY_READ)));
 
   private final RoleRepository roleRepository;
 
@@ -182,7 +186,7 @@ public class RoleManagementService {
 
   private static RoleDefinition systemRole(
       UserRole role, String name, String description, Set<Permission> permissions) {
-    return new RoleDefinition(role.name(), name, description, permissions, true, true);
+    return new RoleDefinition(role.name(), name, description, Set.copyOf(permissions), true, true);
   }
 
   /** Canonical role id, e.g. "audit reviewer" -> "AUDIT_REVIEWER". */

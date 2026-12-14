@@ -36,17 +36,29 @@ export const appRoutes: Route[] = [
         title: 'Device Profile',
         data: { permission: 'DEVICE_READ' },
       },
-      { path: 'firmware', component: FirmwarePageComponent, title: 'Firmware' },
-      { path: 'ota-updates', component: OtaUpdatesPageComponent, title: 'OTA Updates' },
+      {
+        path: 'firmware',
+        component: FirmwarePageComponent,
+        title: 'Firmware',
+        data: { permission: 'FIRMWARE_READ' },
+      },
+      {
+        path: 'ota-updates',
+        component: OtaUpdatesPageComponent,
+        title: 'OTA Updates',
+        data: { permission: 'CAMPAIGN_READ' },
+      },
       {
         path: 'ota-updates/new',
         component: OtaUpdateCreatePageComponent,
         title: 'Create Campaign',
+        data: { permission: 'CAMPAIGN_WRITE' },
       },
       {
         path: 'ota-updates/:id',
         component: OtaUpdateDetailPageComponent,
         title: 'Campaign Details',
+        data: { permission: 'CAMPAIGN_READ' },
       },
       {
         path: 'users',

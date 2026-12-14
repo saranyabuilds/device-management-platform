@@ -1,8 +1,6 @@
 import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { signToken } from '../auth/testing';
-import { AuthContextMiddleware } from '../auth/auth-context.middleware';
-import { PermissionGuard } from '../auth/permission.guard';
+import { AccessControlModule, signToken } from '@device-management-platform/auth';
 import { AuditService } from '../services/audit.service';
 import { AuditController } from './audit.controller';
 
@@ -34,12 +32,11 @@ describe('AuditController (HTTP)', () => {
     process.env.JWT_SECRET = SECRET;
     delete process.env.FIRMWARE_DATABASE_URL;
     const module = await Test.createTestingModule({
+      imports: [AccessControlModule],
       controllers: [AuditController],
-      providers: [AuditService, PermissionGuard],
+      providers: [AuditService],
     }).compile();
     app = module.createNestApplication();
-    const middleware = new AuthContextMiddleware();
-    app.use(middleware.use.bind(middleware));
     await app.listen(0, '127.0.0.1');
     baseUrl = await app.getUrl();
     audit = module.get(AuditService);

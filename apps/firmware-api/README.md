@@ -167,8 +167,9 @@ docker-compose -f docker-compose.firmware.yml up -d
 # Wait for services
 sleep 10
 
-# Test API
+# Test API (needs a token from device-api; see "API Examples")
 curl -X POST http://localhost:3001/api/v1/firmware/upload \
+  -H "Authorization: Bearer $TOKEN" \
   -F "modelId=device-x1" \
   -F "version=1.0.0" \
   -F "file=@firmware.bin"
@@ -233,6 +234,11 @@ PRESIGNED_URL_EXPIRATION_SECONDS=3600
 
 ### 🔒 Access Control
 
+- Every endpoint needs a device-api access token (`Authorization: Bearer …`), except
+  `/health` and `GET /api/v1/firmware/signing-key/public-keys`, which devices call
+- Each endpoint needs a permission: `FIRMWARE_READ`, `FIRMWARE_WRITE` (upload, delete),
+  `RELEASE_APPROVE` (approve), `SIGNING_KEY_MANAGE` (rotate key), `CAMPAIGN_READ`,
+  `CAMPAIGN_WRITE`; 401 without a valid token, 403 without the permission (see `libs/auth`)
 - Presigned URLs expire after 1 hour (configurable)
 - No long-lived credentials to devices
 - Time-bound download access
@@ -270,6 +276,15 @@ pnpm test:firmware-api --coverage
 
 ## API Examples
 
+### Sign In
+
+```bash
+# Sign in to device-api; the admin account holds every permission.
+TOKEN=$(curl -s http://localhost:8080/api/v1/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"email":"admin@example.com","password":"ChangeMe123!"}' | jq -r .accessToken)
+```
+
 ### Upload Firmware
 
 ```bash
@@ -277,27 +292,28 @@ curl -X POST http://localhost:3001/api/v1/firmware/upload \
   -F "modelId=device-x1" \
   -F "version=1.0.0" \
   -F "file=@firmware.bin" \
-  -H "Authorization: Bearer token"
+  -H "Authorization: Bearer $TOKEN"
 ```
 
 ### Approve Firmware
 
 ```bash
 curl -X PATCH http://localhost:3001/api/v1/firmware/fw-123/approve \
-  -H "Authorization: Bearer token"
+  -H "Authorization: Bearer $TOKEN"
 ```
 
 ### Get Download URL
 
 ```bash
 curl http://localhost:3001/api/v1/firmware/fw-123/download-url \
-  -H "Authorization: Bearer token"
+  -H "Authorization: Bearer $TOKEN"
 ```
 
 ### Verify Integrity
 
 ```bash
-curl http://localhost:3001/api/v1/firmware/fw-123/verify
+curl http://localhost:3001/api/v1/firmware/fw-123/verify \
+  -H "Authorization: Bearer $TOKEN"
 ```
 
 ## Monitoring & Observability
@@ -333,8 +349,8 @@ curl http://localhost:3001/health
 
 ### Medium Term (Security & Auth)
 
-- [ ] JWT authentication middleware
-- [ ] Role-based access control (admin, release-manager, device)
+- [x] JWT authentication (device-api access tokens)
+- [x] Permission checks on every endpoint
 - [ ] API key management for devices
 - [ ] Rate limiting and quota enforcement
 

@@ -1,4 +1,4 @@
-import { requestContext } from '../auth/request-context';
+import { requestContext } from '@device-management-platform/auth';
 import { AuditService } from './audit.service';
 
 describe('AuditService (in memory)', () => {

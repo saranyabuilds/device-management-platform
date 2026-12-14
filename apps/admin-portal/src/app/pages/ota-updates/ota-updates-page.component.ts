@@ -3,6 +3,7 @@ import { ChangeDetectorRef, Component, inject, OnDestroy, OnInit } from '@angula
 import { FormsModule } from '@angular/forms';
 import { MatTooltipModule } from '@angular/material/tooltip';
 import { Router, RouterLink } from '@angular/router';
+import { AuthService } from '../../core/auth/auth.service';
 import { ApiService } from '../../core/http/api.service';
 import { MaterialModule } from '../../shared/material/material.module';
 import {
@@ -75,10 +76,12 @@ const REFRESH_MS = 10000;
         <mat-icon>refresh</mat-icon>
         <span>Refresh</span>
       </button>
-      <button mat-flat-button type="button" (click)="createCampaign()">
-        <mat-icon>add</mat-icon>
-        <span>Create Campaign</span>
-      </button>
+      @if (canWrite) {
+        <button mat-flat-button type="button" (click)="createCampaign()">
+          <mat-icon>add</mat-icon>
+          <span>Create Campaign</span>
+        </button>
+      }
     </app-page-header>
 
     <section class="surface-panel surface-panel--flush">
@@ -242,10 +245,12 @@ const REFRESH_MS = 10000;
           title="No campaigns found."
           message="Create a campaign to roll out approved firmware to a group of devices in stages."
         >
-          <button mat-flat-button type="button" (click)="createCampaign()">
-            <mat-icon>add</mat-icon>
-            <span>Create Campaign</span>
-          </button>
+          @if (canWrite) {
+            <button mat-flat-button type="button" (click)="createCampaign()">
+              <mat-icon>add</mat-icon>
+              <span>Create Campaign</span>
+            </button>
+          }
         </app-state-panel>
       }
     </section>
@@ -419,9 +424,12 @@ const REFRESH_MS = 10000;
 })
 export class OtaUpdatesPageComponent implements OnInit, OnDestroy {
   private api = inject(ApiService);
+  private auth = inject(AuthService);
   private router = inject(Router);
   // The portal runs without Zone.js: after async updates, tell Angular to re-render.
   private cdr = inject(ChangeDetectorRef);
+
+  readonly canWrite = this.auth.hasPermission('CAMPAIGN_WRITE');
   private timer: ReturnType<typeof setInterval> | null = null;
 
   campaigns: CampaignSummary[] = [];

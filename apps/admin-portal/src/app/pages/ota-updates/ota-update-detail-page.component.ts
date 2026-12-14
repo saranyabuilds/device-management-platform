@@ -4,6 +4,7 @@ import { ChangeDetectorRef, Component, inject, OnDestroy, OnInit } from '@angula
 import { MatTooltipModule } from '@angular/material/tooltip';
 import { ActivatedRoute } from '@angular/router';
 import { filter, forkJoin, Subscription, timer } from 'rxjs';
+import { AuthService } from '../../core/auth/auth.service';
 import { ApiService } from '../../core/http/api.service';
 import { MaterialModule } from '../../shared/material/material.module';
 import {
@@ -128,55 +129,57 @@ const ACTIVE_STATUSES = ['SCHEDULED', 'IN_PROGRESS', 'RETRYING'];
           [label]="statusLabel(campaign.status)"
           [tone]="campaignTone(campaign.status)"
         />
-        @if (campaign.status === 'PENDING_APPROVAL') {
+        @if (campaign.status === 'PENDING_APPROVAL' && canApprove) {
           <button mat-flat-button type="button" (click)="approve()">
             <mat-icon>verified</mat-icon>
             <span>Approve rollout</span>
           </button>
         }
-        @if (campaign.status === 'ACTIVE') {
-          <button mat-stroked-button type="button" (click)="pause()">
-            <mat-icon>pause</mat-icon>
-            <span>Pause</span>
-          </button>
-        }
-        @if (campaign.status === 'PAUSED') {
-          <button mat-flat-button type="button" (click)="resume()">
-            <mat-icon>play_arrow</mat-icon>
-            <span>{{ awaitingNextStage ? 'Resume: start next stage' : 'Resume' }}</span>
-          </button>
-        }
-        @if (failedCount) {
-          <button mat-stroked-button type="button" (click)="retry()">
-            <mat-icon>refresh</mat-icon>
-            <span>Retry failed devices</span>
-          </button>
-        }
-        <button
-          mat-icon-button
-          type="button"
-          [matMenuTriggerFor]="moreActions"
-          aria-label="More campaign actions"
-          matTooltip="More actions"
-        >
-          <mat-icon>more_vert</mat-icon>
-        </button>
-        <mat-menu #moreActions="matMenu" xPosition="before">
-          <button mat-menu-item type="button" (click)="rollback()" [disabled]="!rollbackable">
-            <mat-icon>undo</mat-icon>
-            <span>Roll back failed devices</span>
-          </button>
+        @if (canWrite) {
+          @if (campaign.status === 'ACTIVE') {
+            <button mat-stroked-button type="button" (click)="pause()">
+              <mat-icon>pause</mat-icon>
+              <span>Pause</span>
+            </button>
+          }
+          @if (campaign.status === 'PAUSED') {
+            <button mat-flat-button type="button" (click)="resume()">
+              <mat-icon>play_arrow</mat-icon>
+              <span>{{ awaitingNextStage ? 'Resume: start next stage' : 'Resume' }}</span>
+            </button>
+          }
+          @if (failedCount) {
+            <button mat-stroked-button type="button" (click)="retry()">
+              <mat-icon>refresh</mat-icon>
+              <span>Retry failed devices</span>
+            </button>
+          }
           <button
-            mat-menu-item
+            mat-icon-button
             type="button"
-            class="danger-item"
-            (click)="cancel()"
-            [disabled]="campaign.status === 'COMPLETED' || campaign.status === 'CANCELLED'"
+            [matMenuTriggerFor]="moreActions"
+            aria-label="More campaign actions"
+            matTooltip="More actions"
           >
-            <mat-icon>cancel</mat-icon>
-            <span>Cancel campaign</span>
+            <mat-icon>more_vert</mat-icon>
           </button>
-        </mat-menu>
+          <mat-menu #moreActions="matMenu" xPosition="before">
+            <button mat-menu-item type="button" (click)="rollback()" [disabled]="!rollbackable">
+              <mat-icon>undo</mat-icon>
+              <span>Roll back failed devices</span>
+            </button>
+            <button
+              mat-menu-item
+              type="button"
+              class="danger-item"
+              (click)="cancel()"
+              [disabled]="campaign.status === 'COMPLETED' || campaign.status === 'CANCELLED'"
+            >
+              <mat-icon>cancel</mat-icon>
+              <span>Cancel campaign</span>
+            </button>
+          </mat-menu>
+        }
       }
     </app-page-header>
 
@@ -863,9 +866,13 @@ const ACTIVE_STATUSES = ['SCHEDULED', 'IN_PROGRESS', 'RETRYING'];
 export class OtaUpdateDetailPageComponent implements OnInit, OnDestroy {
   private route = inject(ActivatedRoute);
   private api = inject(ApiService);
+  private auth = inject(AuthService);
   private confirm = inject(ConfirmService);
   // The portal runs without Zone.js: after async updates, tell Angular to re-render.
   private cdr = inject(ChangeDetectorRef);
+
+  readonly canWrite = this.auth.hasPermission('CAMPAIGN_WRITE');
+  readonly canApprove = this.auth.hasPermission('RELEASE_APPROVE');
   private refresh?: Subscription;
 
   readonly ruleTypes = RULE_TYPES;

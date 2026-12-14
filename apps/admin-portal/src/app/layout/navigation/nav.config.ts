@@ -11,8 +11,13 @@ export const ADMIN_NAV_GROUPS: readonly NavGroup[] = [
   {
     label: 'Software',
     items: [
-      { label: 'Firmware', icon: 'memory', route: '/firmware' },
-      { label: 'OTA Updates', icon: 'system_update_alt', route: '/ota-updates' },
+      { label: 'Firmware', icon: 'memory', route: '/firmware', permission: 'FIRMWARE_READ' },
+      {
+        label: 'OTA Updates',
+        icon: 'system_update_alt',
+        route: '/ota-updates',
+        permission: 'CAMPAIGN_READ',
+      },
     ],
   },
   {

@@ -20,9 +20,15 @@ import { FirmwareMetadata, FirmwareDownloadUrl } from '@device-management-platfo
 import { Request } from 'express';
 import { CryptoService } from '../services/crypto.service';
 import { AuditService } from '../services/audit.service';
-import { currentActor } from '../auth/request-context';
+import {
+  currentActor,
+  Permissions,
+  Public,
+  RequirePermission,
+} from '@device-management-platform/auth';
 
 @Controller('firmware')
+@RequirePermission(Permissions.FIRMWARE_READ)
 export class FirmwareController {
   private readonly logger = new Logger(FirmwareController.name);
 
@@ -36,6 +42,7 @@ export class FirmwareController {
    * POST /api/v1/firmware/upload
    * Upload a new firmware artifact
    */
+  @RequirePermission(Permissions.FIRMWARE_WRITE)
   @Post('upload')
   @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 500 * 1024 * 1024 } }))
   @HttpCode(HttpStatus.CREATED)
@@ -90,8 +97,10 @@ export class FirmwareController {
 
   /**
    * GET /api/v1/firmware/signing-key/public-keys
-   * Public keys (current and retired) that devices use to verify firmware signatures
+   * Public keys (current and retired) that devices use to verify firmware signatures. Public:
+   * devices call it without signing in, and the keys are not secret.
    */
+  @Public()
   @Get('signing-key/public-keys')
   getPublicKeys() {
     return this.cryptoService.getPublicKeys();
@@ -101,6 +110,7 @@ export class FirmwareController {
    * POST /api/v1/firmware/signing-key/rotate
    * Rotate signing key
    */
+  @RequirePermission(Permissions.SIGNING_KEY_MANAGE)
   @Post('signing-key/rotate')
   async rotateSigningKey(@Req() req: Request) {
     const previousKeyId = this.cryptoService.getSigningKeyInfo().publicKeyId;
@@ -147,6 +157,7 @@ export class FirmwareController {
    * PATCH /api/v1/firmware/:id/approve
    * Approve firmware for release
    */
+  @RequirePermission(Permissions.RELEASE_APPROVE)
   @Patch(':id/approve')
   async approveFirmware(
     @Param('id') firmwareId: string,
@@ -184,6 +195,7 @@ export class FirmwareController {
    * DELETE /api/v1/firmware/:id
    * Delete firmware
    */
+  @RequirePermission(Permissions.FIRMWARE_WRITE)
   @Delete(':id')
   @HttpCode(HttpStatus.NO_CONTENT)
   async deleteFirmware(@Param('id') firmwareId: string, @Req() req: Request): Promise<void> {
@@ -202,8 +214,7 @@ export class FirmwareController {
   }
 
   /**
-   * The signed-in user's email (from the device-api access token), or "anonymous" for a request
-   * without one. The request is kept in the signature so callers stay explicit about the source.
+   * The signed-in user's email (from the device-api access token). The request is kept in the signature so callers stay explicit about the source.
    */
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   private getActor(_req: Request): string {

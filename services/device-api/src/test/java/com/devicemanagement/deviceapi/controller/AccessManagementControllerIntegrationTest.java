@@ -51,6 +51,35 @@ class AccessManagementControllerIntegrationTest {
   }
 
   @Test
+  void systemRolesGrantFirmwareCampaignAndTelemetryPermissions() throws Exception {
+    // Operators run releases but cannot approve them or rotate the signing key.
+    mockMvc
+        .perform(get("/api/v1/auth/me").header("Authorization", bearerToken("operator@example.com")))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.permissions[?(@ == 'FIRMWARE_WRITE')]").exists())
+        .andExpect(jsonPath("$.permissions[?(@ == 'CAMPAIGN_WRITE')]").exists())
+        .andExpect(jsonPath("$.permissions[?(@ == 'TELEMETRY_READ')]").exists())
+        .andExpect(jsonPath("$.permissions[?(@ == 'RELEASE_APPROVE')]").doesNotExist())
+        .andExpect(jsonPath("$.permissions[?(@ == 'SIGNING_KEY_MANAGE')]").doesNotExist());
+
+    // Viewers read everything operational and change nothing.
+    mockMvc
+        .perform(get("/api/v1/auth/me").header("Authorization", bearerToken("viewer@example.com")))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.permissions[?(@ == 'FIRMWARE_READ')]").exists())
+        .andExpect(jsonPath("$.permissions[?(@ == 'CAMPAIGN_READ')]").exists())
+        .andExpect(jsonPath("$.permissions[?(@ == 'TELEMETRY_READ')]").exists())
+        .andExpect(jsonPath("$.permissions[?(@ == 'FIRMWARE_WRITE')]").doesNotExist())
+        .andExpect(jsonPath("$.permissions[?(@ == 'CAMPAIGN_WRITE')]").doesNotExist());
+
+    mockMvc
+        .perform(get("/api/v1/auth/me").header("Authorization", bearerToken("admin@example.com")))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.permissions[?(@ == 'RELEASE_APPROVE')]").exists())
+        .andExpect(jsonPath("$.permissions[?(@ == 'SIGNING_KEY_MANAGE')]").exists());
+  }
+
+  @Test
   void superAdminCanCreateRoleAndAssignItToUser() throws Exception {
     String token = bearerToken("admin@example.com");
 

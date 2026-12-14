@@ -119,7 +119,7 @@ class AuthControllerIntegrationTest {
         .andExpect(jsonPath("$.subject").value("viewer"))
         .andExpect(jsonPath("$.email").value("viewer@example.com"))
         .andExpect(jsonPath("$.roles[0]").value("VIEWER"))
-        .andExpect(jsonPath("$.permissions[0]").value("DEVICE_READ"));
+        .andExpect(jsonPath("$.permissions[?(@ == 'DEVICE_READ')]").exists());
   }
 
   private String login(String email) throws Exception {

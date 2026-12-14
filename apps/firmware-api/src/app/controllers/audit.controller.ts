@@ -1,6 +1,6 @@
-import { Controller, Get, Header, Query, Res, UseGuards } from '@nestjs/common';
+import { Controller, Get, Header, Query, Res } from '@nestjs/common';
 import { Response } from 'express';
-import { PermissionGuard, RequirePermission } from '../auth/permission.guard';
+import { Permissions, RequirePermission } from '@device-management-platform/auth';
 import { AuditQuery, AuditService } from '../services/audit.service';
 
 /**
@@ -8,8 +8,7 @@ import { AuditQuery, AuditService } from '../services/audit.service';
  * and Admin in device-api).
  */
 @Controller('audit-logs')
-@UseGuards(PermissionGuard)
-@RequirePermission('AUDIT_READ')
+@RequirePermission(Permissions.AUDIT_READ)
 export class AuditController {
   constructor(private readonly auditService: AuditService) {}
 

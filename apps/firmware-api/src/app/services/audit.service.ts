@@ -7,7 +7,7 @@ import {
 } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { Pool } from 'pg';
-import { currentActor, requestContext } from '../auth/request-context';
+import { currentActor, requestContext } from '@device-management-platform/auth';
 
 export type AuditSource = 'firmware' | 'campaign' | 'signing-key' | 'audit';
 

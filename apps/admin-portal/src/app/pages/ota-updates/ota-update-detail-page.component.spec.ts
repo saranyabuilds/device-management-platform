@@ -2,6 +2,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideNoopAnimations } from '@angular/platform-browser/animations';
 import { ActivatedRoute, provideRouter } from '@angular/router';
 import { of, throwError } from 'rxjs';
+import { AuthService } from '../../core/auth/auth.service';
 import { ApiService } from '../../core/http/api.service';
 import { ConfirmService } from '../../shared/ui/confirm-dialog.component';
 import { OtaUpdateDetailPageComponent } from './ota-update-detail-page.component';
@@ -68,9 +69,16 @@ describe('OtaUpdateDetailPageComponent', () => {
   let fixture: ComponentFixture<OtaUpdateDetailPageComponent>;
 
   const text = () => (fixture.nativeElement.textContent as string).replace(/\s+/g, ' ');
+  let permissions: string[] = [];
+  const auth = { hasPermission: (permission: string) => permissions.includes(permission) };
+  const headerButtons = (target: ComponentFixture<OtaUpdateDetailPageComponent>) =>
+    Array.from(
+      target.nativeElement.querySelectorAll('app-page-header button') as NodeListOf<HTMLElement>,
+    ).map((button) => button.textContent?.trim());
 
   beforeEach(async () => {
     jest.useFakeTimers();
+    permissions = ['CAMPAIGN_READ', 'CAMPAIGN_WRITE'];
     api.get.mockClear();
     api.post.mockClear();
     confirm.confirm.mockReset();
@@ -83,6 +91,7 @@ describe('OtaUpdateDetailPageComponent', () => {
         provideRouter([]),
         { provide: ApiService, useValue: api },
         { provide: ConfirmService, useValue: confirm },
+        { provide: AuthService, useValue: auth },
         { provide: ActivatedRoute, useValue: { snapshot: { paramMap: new Map([['id', 'c1']]) } } },
       ],
     }).compileComponents();
@@ -108,12 +117,22 @@ describe('OtaUpdateDetailPageComponent', () => {
   });
 
   it('should only offer the actions that apply to a paused campaign', () => {
-    const buttons = Array.from(
-      fixture.nativeElement.querySelectorAll('app-page-header button') as NodeListOf<HTMLElement>,
-    ).map((button) => button.textContent?.trim());
+    const buttons = headerButtons(fixture);
     expect(buttons).toContain('play_arrowResume');
     expect(buttons).toContain('refreshRetry failed devices');
     expect(buttons.some((label) => label?.includes('Pause'))).toBe(false);
+  });
+
+  it('should offer no campaign actions to a user who can only view campaigns', () => {
+    permissions = ['CAMPAIGN_READ'];
+    const viewer = TestBed.createComponent(OtaUpdateDetailPageComponent);
+    viewer.detectChanges();
+    jest.advanceTimersByTime(0);
+    viewer.detectChanges();
+
+    expect(viewer.nativeElement.textContent).toContain('Spring rollout');
+    expect(headerButtons(viewer)).toEqual([]);
+    viewer.destroy();
   });
 
   it('should filter the device table', () => {

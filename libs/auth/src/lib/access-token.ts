@@ -22,6 +22,10 @@ export interface AccessTokenSettings {
 }
 
 export function accessTokenSettingsFromEnv(env = process.env): AccessTokenSettings {
+  // The development secret is in the repository, so anyone could sign tokens with it.
+  if (!env['JWT_SECRET'] && env['NODE_ENV'] === 'production') {
+    throw new Error('JWT_SECRET must be set in production (the same value as device-api)');
+  }
   const secret = env['JWT_SECRET'] || LOCAL_DEVELOPMENT_SECRET;
   if (Buffer.byteLength(secret, 'utf8') < 32) {
     throw new Error('JWT_SECRET must be at least 32 bytes');

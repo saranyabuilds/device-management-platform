@@ -5,9 +5,12 @@ import {
   RetryDevicesRequest,
   UpdateCampaignRequest,
 } from '@device-management-platform/firmware-domain';
+import { Permissions, RequirePermission } from '@device-management-platform/auth';
 import { CampaignService } from '../services/campaign.service';
 
+/** Reading needs CAMPAIGN_READ, changing CAMPAIGN_WRITE, approving RELEASE_APPROVE. */
 @Controller('campaigns')
+@RequirePermission(Permissions.CAMPAIGN_WRITE)
 export class CampaignController {
   constructor(private readonly campaignService: CampaignService) {}
 
@@ -21,11 +24,13 @@ export class CampaignController {
     return this.campaignService.updateCampaign(id, request);
   }
 
+  @RequirePermission(Permissions.CAMPAIGN_READ)
   @Get()
   async list() {
     return this.campaignService.listCampaigns();
   }
 
+  @RequirePermission(Permissions.CAMPAIGN_READ)
   @Get(':id')
   async get(@Param('id') id: string) {
     return this.campaignService.getCampaign(id);
@@ -61,12 +66,14 @@ export class CampaignController {
     return this.campaignService.rollbackFailedDevices(id, body?.deviceIds);
   }
 
+  @RequirePermission(Permissions.CAMPAIGN_READ)
   @Get(':id/audit')
   async getAudit(@Param('id') id: string) {
     const campaign = await this.campaignService.getCampaign(id);
     return campaign?.auditEntries ?? [];
   }
 
+  @RequirePermission(Permissions.CAMPAIGN_READ)
   @Get(':id/report')
   async getReport(@Param('id') id: string) {
     return this.campaignService.getCampaignReport(id);
@@ -89,6 +96,7 @@ export class CampaignController {
     return { success: true };
   }
 
+  @RequirePermission(Permissions.RELEASE_APPROVE)
   @Post(':id/approve')
   async approve(@Param('id') id: string) {
     return this.campaignService.approveCampaign(id);

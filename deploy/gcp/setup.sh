@@ -106,7 +106,7 @@ wait_until_ready() {
   log "Waiting for https://$host (HTTPS certificate and services)"
   for _ in $(seq 1 90); do
     if curl -fsS -o /dev/null "https://$host/" &&
-      curl -fsS -o /dev/null "https://$host/api/v1/firmware/signing-key"; then
+      curl -fsS -o /dev/null "https://$host/api/v1/firmware/signing-key/public-keys"; then
       return 0
     fi
     sleep 10
