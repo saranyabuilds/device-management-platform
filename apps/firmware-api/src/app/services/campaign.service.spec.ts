@@ -1,5 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { assignStages, CampaignService } from './campaign.service';
+import { assignStages, CampaignService, withRolloutSettings } from './campaign.service';
 import { FirmwareService } from './firmware.service';
 import { DeviceRegistryService } from './device-registry.service';
 import { MqttPublisherService } from './mqtt-publisher.service';
@@ -416,8 +416,12 @@ describe('CampaignService', () => {
       deviceRegistryService.searchDevices.mockResolvedValue(devices);
     });
 
-    const createStaged = (metadata: Record<string, unknown> = {}) =>
+    const createStaged = (
+      metadata: Record<string, unknown> | undefined = {},
+      settings: { pauseOnErrorRate?: number; retryAttempts?: number } = {},
+    ) =>
       service.createCampaign({
+        ...settings,
         name: 'Staged',
         firmwareId: 'fw-2',
         targetModelIds: ['model-1'],
@@ -528,6 +532,20 @@ describe('CampaignService', () => {
       expect(report?.deviceStatuses.find((d) => d.deviceId === 'SN-01')?.status).toBe(
         CampaignDeviceStatus.Failed,
       );
+    });
+
+    it('pauses on a threshold given at the top level of the request, as documented', async () => {
+      const campaign = await createStaged(undefined, { pauseOnErrorRate: 50 });
+      expect(campaign.metadata?.pauseOnErrorRate).toBe(50);
+      await service.triggerCampaign(campaign.id);
+
+      await service.handleDeviceAcknowledgment(campaign.id, 'SN-01', {
+        status: CampaignDeviceStatus.Failed,
+      });
+
+      const paused = await service.getCampaign(campaign.id);
+      expect(paused?.status).toBe(CampaignStatus.Paused);
+      expect(String(paused?.metadata?.pauseReason)).toContain('Paused automatically');
     });
 
     describe('automatic pause reason', () => {
@@ -645,6 +663,46 @@ describe('CampaignService', () => {
             'reaching the 10% threshold. Since then, 10 of 11 have failed (91%).',
         );
       });
+    });
+  });
+
+  describe('withRolloutSettings', () => {
+    const base = { name: 'c', firmwareId: 'fw', targetModelIds: [], targetRules: [], stages: [] };
+    const create = (extra: Record<string, unknown>) =>
+      withRolloutSettings({ ...base, totalDurationSeconds: 0, ...extra });
+
+    it('copies top-level settings into metadata, alongside the metadata given', () => {
+      expect(
+        create({ pauseOnErrorRate: 20, retryAttempts: 2, metadata: { autoRollback: true } }),
+      ).toEqual({ pauseOnErrorRate: 20, retryAttempts: 2, autoRollback: true });
+    });
+
+    it('accepts the same value given both ways', () => {
+      expect(create({ pauseOnErrorRate: 20, metadata: { pauseOnErrorRate: 20 } })).toEqual({
+        pauseOnErrorRate: 20,
+      });
+    });
+
+    it('refuses different values given both ways', () => {
+      expect(() => create({ pauseOnErrorRate: 20, metadata: { pauseOnErrorRate: 30 } })).toThrow(
+        'given twice',
+      );
+    });
+
+    it('refuses an error rate outside 0 to 100, or one sent as text', () => {
+      expect(() => create({ pauseOnErrorRate: 120 })).toThrow('from 0 (off) to 100');
+      expect(() => create({ metadata: { pauseOnErrorRate: '10' } })).toThrow('from 0 (off) to 100');
+      expect(() => create({ retryAttempts: 1.5 })).toThrow('whole number');
+    });
+
+    it('keeps the current metadata on an update that changes only a top-level setting', () => {
+      expect(
+        withRolloutSettings({ pauseOnErrorRate: 5 }, { autoRollback: true, pauseReason: 'x' }),
+      ).toEqual({ autoRollback: true, pauseReason: 'x', pauseOnErrorRate: 5 });
+    });
+
+    it('leaves metadata out when the request has no settings at all', () => {
+      expect(create({})).toBeUndefined();
     });
   });
 });

@@ -202,6 +202,7 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
   }
 
   async createCampaign(request: CreateCampaignRequest): Promise<StoredCampaign> {
+    const metadata = withRolloutSettings(request);
     const firmware = await this.firmwareService.getFirmware(request.firmwareId);
     if (!firmware) {
       throw new Error(`Firmware not found: ${request.firmwareId}`);
@@ -223,7 +224,7 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
       status: request.triggerOnApproval ? CampaignStatus.PendingApproval : CampaignStatus.Scheduled,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
-      metadata: request.metadata,
+      metadata,
       deviceStatuses: new Map(),
       auditEntries: [],
       totalDevices: 0,
@@ -259,7 +260,7 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
       : campaign.stages;
     campaign.scheduleAt = request.scheduleAt ?? campaign.scheduleAt;
     campaign.triggerOnApproval = request.triggerOnApproval ?? campaign.triggerOnApproval;
-    campaign.metadata = request.metadata ?? campaign.metadata;
+    campaign.metadata = withRolloutSettings(request, campaign.metadata);
     if (request.scheduleAt) {
       campaign.status = CampaignStatus.Scheduled;
     }
@@ -1021,4 +1022,55 @@ export function assignStages(deviceIds: string[], stages: CampaignStage[]): Map<
     }
   });
   return assignment;
+}
+
+/** Rollout settings a request may give at the top level; the engine reads them from metadata. */
+const ROLLOUT_SETTINGS = [
+  'pauseOnErrorRate',
+  'enableAutoRetry',
+  'retryAttempts',
+  'retryDelaySeconds',
+] as const;
+
+/**
+ * The campaign metadata for a create or update request: the request's metadata (or, on an
+ * update without one, the current metadata) with the top-level rollout settings copied in.
+ * A setting given both ways with different values, or out of range, is refused.
+ */
+export function withRolloutSettings(
+  request: CreateCampaignRequest | UpdateCampaignRequest,
+  current?: Record<string, unknown>,
+): Record<string, unknown> | undefined {
+  const given = request.metadata;
+  const metadata: Record<string, unknown> = { ...(given ?? current ?? {}) };
+  for (const key of ROLLOUT_SETTINGS) {
+    const value = request[key];
+    if (value === undefined) continue;
+    if (given?.[key] !== undefined && given[key] !== value) {
+      throw new BadRequestException(
+        `${key} is given twice with different values (${value} and metadata.${key} ${String(given[key])})`,
+      );
+    }
+    metadata[key] = value;
+  }
+
+  // Check only what this request sets, so an update does not trip over older stored values.
+  const sent = (key: (typeof ROLLOUT_SETTINGS)[number]) =>
+    request[key] !== undefined || given?.[key] !== undefined;
+  const rate = metadata['pauseOnErrorRate'];
+  if (sent('pauseOnErrorRate') && rate !== null) {
+    if (typeof rate !== 'number' || !Number.isFinite(rate) || rate < 0 || rate > 100) {
+      throw new BadRequestException('pauseOnErrorRate must be a number from 0 (off) to 100');
+    }
+  }
+  const attempts = metadata['retryAttempts'];
+  if (sent('retryAttempts') && attempts !== null) {
+    if (typeof attempts !== 'number' || !Number.isInteger(attempts) || attempts < 0) {
+      throw new BadRequestException('retryAttempts must be a whole number, 0 or more');
+    }
+  }
+
+  return given === undefined && current === undefined && Object.keys(metadata).length === 0
+    ? undefined
+    : metadata;
 }

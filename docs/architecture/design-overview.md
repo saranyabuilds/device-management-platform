@@ -241,6 +241,8 @@ Tables: `ota_campaigns`, `ota_campaign_devices`, `ota_campaign_audit`. The engin
 
 Create, update, list, get, delete; approve, trigger, pause, resume, cancel; retry and roll back failed devices; acknowledge a device by HTTP; read the audit trail and the report.
 
+The rollout settings `pauseOnErrorRate` (0 to 100, 0 is off), `retryAttempts`, `enableAutoRetry` and `retryDelaySeconds` can be sent at the top level of a create or update request or inside `metadata`; the service stores them in `metadata`, and refuses with 400 a setting given both ways with different values or out of range.
+
 Reading (list, get, audit, report) needs CAMPAIGN_READ; approving needs RELEASE_APPROVE; everything else, including the HTTP acknowledgement, needs CAMPAIGN_WRITE. Devices acknowledge over MQTT, not HTTP.
 
 ## Telemetry, fleet summary and alerts (telemetry-api)
@@ -413,13 +415,12 @@ A redeploy copies only the code and rebuilds what changed, about 5 minutes; the 
 
 ## Areas of improvement
 
-The most urgent gap is device security: the MQTT broker accepts anonymous clients and devices have no real identity, so anyone on the network can send OTA commands or fake telemetry. Every HTTP API now requires a sign-in token and a permission. Three items should be fixed before the platform is shown beyond a controlled demo.
+The most urgent gap is device security: the MQTT broker accepts anonymous clients and devices have no real identity, so anyone on the network can send OTA commands or fake telemetry. Every HTTP API now requires a sign-in token and a permission. Two items should be fixed before the platform is shown beyond a controlled demo.
 
 | Priority              | Area               | Gap                                                                                                                                   | Recommended change                                                                                                   |
 | --------------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
 | P0 - before wider use | Security           | The MQTT broker allows anonymous clients, so anyone on the network can send OTA commands or fake telemetry                            | Per-device credentials or client certificates, and topic access rules per device                                     |
 | P0 - before wider use | Device identity    | Device certificates are metadata only; the simulator posts heartbeats with the admin account                                          | Issue real X.509 certificates and authenticate devices with mutual TLS or device tokens                              |
-| P0 - before wider use | OTA campaigns      | A top-level `pauseOnErrorRate` in the create request is ignored; only `metadata.pauseOnErrorRate` works                               | Read the documented field, or reject the request when it is set                                                      |
 | P1 - next             | Scalability        | Refresh tokens, telemetry state and the campaign engine live in one process's memory, so no service can run more than one copy        | Move shared state to Redis or Postgres; run the campaign scheduler with a lock or a single leader                    |
 | P1 - next             | Observability      | firmware-api and telemetry-api export no metrics or traces; the p95 latency panel is empty; Kafka has no dashboard                    | Add OpenTelemetry to the Node services, enable latency histograms, add an OTA and Kafka dashboard                    |
 | P1 - next             | Alerting           | Health alerts are computed on each request; nothing is stored, acknowledged or sent                                                   | Store alert state, add acknowledge and resolve, notify by email or chat; add Prometheus alert rules for the services |
