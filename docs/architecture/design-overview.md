@@ -95,7 +95,7 @@ device-api is the system of record for devices and users: it registers devices, 
 ### Data model
 
 - **devices**: serial number (unique, 6 to 64 characters, `^[A-Z0-9][A-Z0-9-]*$`), model, firmware version, customer, location, status, registration, onboarding and connectivity status, last-seen time, and certificate fields.
-- **roles**, **role_permissions**, **user_role_assignments**: four system roles (SUPER_ADMIN, ADMIN, OPERATOR, VIEWER) over five permissions (DEVICE_READ, DEVICE_WRITE, USER_READ, USER_WRITE, ROLE_MANAGE).
+- **roles**, **role_permissions**, **user_role_assignments**: four system roles (SUPER_ADMIN, ADMIN, OPERATOR, VIEWER) over six permissions (DEVICE_READ, DEVICE_WRITE, USER_READ, USER_WRITE, ROLE_MANAGE, AUDIT_READ). Super Admin and Admin hold AUDIT_READ.
 
 ### Key flows
 
@@ -115,14 +115,16 @@ firmware-api stores every firmware build in object storage, signs it with RSA-20
 
 ### Components
 
-| Component                 | Responsibility                                                                                                     |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| FirmwareController        | Upload, catalog, approve, download URL, verify, delete, audit log, signing-key endpoints                           |
-| FirmwareService           | Upload pipeline, approval rules, latest-version lookup by model, integrity check                                   |
-| CryptoService             | SHA-256 checksums, RSA signing and verification, key rotation                                                      |
-| SigningKeyStore           | Keeps signing keys in a folder (`<id>.private.pem` at mode 0600, `<id>.public.pem`, `current`), written atomically |
-| S3Service                 | Puts objects and issues presigned download URLs                                                                    |
-| FirmwareRepositoryService | Tables `firmware_artifacts` and `firmware_audit_logs`                                                              |
+| Component                     | Responsibility                                                                                                                                                                                  |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| FirmwareController            | Upload, catalog, approve, download URL, verify, delete, audit log, signing-key endpoints                                                                                                        |
+| FirmwareService               | Upload pipeline, approval rules, latest-version lookup by model, integrity check                                                                                                                |
+| CryptoService                 | SHA-256 checksums, RSA signing and verification, key rotation                                                                                                                                   |
+| SigningKeyStore               | Keeps signing keys in a folder (`<id>.private.pem` at mode 0600, `<id>.public.pem`, `current`), written atomically                                                                              |
+| S3Service                     | Puts objects and issues presigned download URLs                                                                                                                                                 |
+| FirmwareRepositoryService     | Tables `firmware_artifacts` and `firmware_audit_logs`                                                                                                                                           |
+| AuthContextMiddleware         | Checks the device-api access token when a request carries one (HS256, same `JWT_SECRET`, issuer, expiry) and keeps the user and client address for the request; a bad or expired token gets 401 |
+| AuditService, AuditController | Platform audit trail: one append-only table for firmware, campaign, signing-key and export events, with filters and CSV export                                                                  |
 
 ### API (prefix /api/v1/firmware)
 
@@ -151,6 +153,29 @@ firmware-api stores every firmware build in object storage, signs it with RSA-20
 - Rotation saves the new key before switching to it. Old public keys stay, so firmware signed before a rotation or restart still verifies.
 - The cloud deployment keeps the folder on a Docker volume; the setup script prints a backup command.
 
+### Audit trail (compliance)
+
+Every change to firmware, campaigns and signing keys is recorded once in `audit_events`, a table that a database trigger keeps append-only (updates and deletes are refused). Deleting a campaign or firmware build therefore keeps its history, and the deletion itself is recorded.
+
+| Field                                     | Content                                                                                                                                                                                                                                                     |
+| ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| occurred_at                               | Server time of the action                                                                                                                                                                                                                                   |
+| actor, actor_name                         | Email and name of the signed-in user; `anonymous` for an HTTP request without a token; `system` for work the service does on its own (scheduler, device acknowledgements, rollout steps)                                                                    |
+| ip_address                                | Client address (Caddy's `X-Forwarded-For`)                                                                                                                                                                                                                  |
+| source, action                            | `firmware` (UPLOAD, SIGN, APPROVE, DOWNLOAD, DELETE), `campaign` (CREATED, APPROVED, STARTED, STAGE*STARTED, STAGE_COMPLETED, PAUSED, RESUMED, CANCELLED, COMPLETED, DELETED, DEVICE_RETRIED, ROLLBACK*\*), `signing-key` (KEY_ROTATED), `audit` (EXPORTED) |
+| resource_type, resource_id, resource_name | The firmware build ("model version"), campaign name or key ID at the time                                                                                                                                                                                   |
+| details                                   | The action's parameters as JSON                                                                                                                                                                                                                             |
+
+- The user is read from the request context (AsyncLocalStorage set by AuthContextMiddleware), so services record the right person without passing it through every call.
+- On startup, history written before this table existed (`firmware_audit_logs`, campaign `auditEntries`) is copied in once; copying again adds nothing.
+- Exports are themselves audited, with the filters used and the row count.
+
+| Method and path (prefix /api/v1/audit-logs) | Permission | Purpose                                                                                                                                                                 |
+| ------------------------------------------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GET /                                       | AUDIT_READ | Page of events, newest first: `from`, `to`, `source`, `action`, `actor`, `search` (resource, ID, user or details), `page` (from 0), `pageSize` (up to 200)              |
+| GET /filters                                | AUDIT_READ | Areas, actions and users that occur, for the filter drop-downs                                                                                                          |
+| GET /export                                 | AUDIT_READ | CSV with the same filters, up to 10,000 rows; header `X-Audit-Export-Truncated` says if more matched. Cells that start like a spreadsheet formula are prefixed with `'` |
+
 ## OTA campaigns, staged rollout and rollback
 
 A campaign sends one approved firmware build to the devices that match its rules, stage by stage, and stops itself when too many devices fail. The engine lives in firmware-api (CampaignService); commands and acknowledgements travel over MQTT.
@@ -175,12 +200,12 @@ A campaign that needs approval starts in Pending approval; otherwise it starts S
 
 ### Data model
 
-| Entity          | Key fields                                                                                                                                                                   |
-| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Campaign        | firmware, target models, target rules, stages, status, retry settings, metadata (`pauseOnErrorRate`, `autoRollback`, pause reason, `autoPause` trigger, `autoRollbackError`) |
-| Stage           | name, device percentage, pause condition (none, error rate, success rate, duration, manual), wait time                                                                       |
-| Campaign device | device, stage, status (pending, scheduled, in progress, success, failed, retrying, excluded, permanently failed), previous version, failure reason                           |
-| Audit entry     | CREATED, STARTED, PAUSED, RESUMED, STAGE_COMPLETED, COMPLETED, CANCELLED, ROLLBACK_STARTED, ROLLBACK_COMPLETED, ROLLBACK_FAILED, and more, with actor and details            |
+| Entity          | Key fields                                                                                                                                                                                                                         |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Campaign        | firmware, target models, target rules, stages, status, retry settings, metadata (`pauseOnErrorRate`, `autoRollback`, pause reason, `autoPause` trigger, `autoRollbackError`)                                                       |
+| Stage           | name, device percentage, pause condition (none, error rate, success rate, duration, manual), wait time                                                                                                                             |
+| Campaign device | device, stage, status (pending, scheduled, in progress, success, failed, retrying, excluded, permanently failed), previous version, failure reason                                                                                 |
+| Audit entry     | CREATED, APPROVED, STARTED, PAUSED, RESUMED, STAGE_COMPLETED, COMPLETED, CANCELLED, DELETED, ROLLBACK_STARTED, ROLLBACK_COMPLETED, ROLLBACK_FAILED, and more, with the signed-in user and details; also written to the audit trail |
 
 Tables: `ota_campaigns`, `ota_campaign_devices`, `ota_campaign_audit`. The engine works on an in-memory copy and writes each change through to Postgres.
 
@@ -251,16 +276,16 @@ The admin portal is the single screen for operators: sign in, watch the fleet, m
 
 ### Pages
 
-| Route                       | Page                                                                                           | Access      | Data source            |
-| --------------------------- | ---------------------------------------------------------------------------------------------- | ----------- | ---------------------- |
-| /login                      | Sign-in                                                                                        | Public      | device-api auth        |
-| /dashboard                  | Online count, firmware distribution, alerts, recent telemetry; refreshes every 5 s             | Signed in   | telemetry-api summary  |
-| /devices, /devices/{serial} | Inventory with filters and export; device profile                                              | DEVICE_READ | device-api             |
-| /firmware                   | Upload, approve, verify, download, rotate signing key                                          | Signed in   | firmware-api           |
-| /ota-updates, /new, /{id}   | Campaign list, create form, live detail with stages, devices and activity; refreshes every 2 s | Signed in   | firmware-api campaigns |
-| /users                      | Users and role assignment                                                                      | ROLE_MANAGE | device-api             |
-| /audit-logs                 | Placeholder                                                                                    | AUDIT_READ  | none yet               |
-| /settings                   | Account (roles, permissions) and environment (name, build, API path)                           | Signed in   | device-api auth        |
+| Route                       | Page                                                                                                                 | Access      | Data source             |
+| --------------------------- | -------------------------------------------------------------------------------------------------------------------- | ----------- | ----------------------- |
+| /login                      | Sign-in                                                                                                              | Public      | device-api auth         |
+| /dashboard                  | Online count, firmware distribution, alerts, recent telemetry; refreshes every 5 s                                   | Signed in   | telemetry-api summary   |
+| /devices, /devices/{serial} | Inventory with filters and export; device profile                                                                    | DEVICE_READ | device-api              |
+| /firmware                   | Upload, approve, verify, download, rotate signing key                                                                | Signed in   | firmware-api            |
+| /ota-updates, /new, /{id}   | Campaign list, create form, live detail with stages, devices and activity; refreshes every 2 s                       | Signed in   | firmware-api campaigns  |
+| /users                      | Users and role assignment                                                                                            | ROLE_MANAGE | device-api              |
+| /audit-logs                 | Audit trail with date, area, action, user and text filters; expandable details (address, entry ID, JSON); CSV export | AUDIT_READ  | firmware-api audit-logs |
+| /settings                   | Account (roles, permissions) and environment (name, build, API path)                                                 | Signed in   | device-api auth         |
 
 ### Core services
 
@@ -275,7 +300,6 @@ The admin portal is the single screen for operators: sign in, watch the fleet, m
 ### Design notes
 
 - Live pages poll instead of using push updates; this is simple but puts a steady load on the APIs, about one summary request every 5 seconds per open dashboard.
-- The route permission `AUDIT_READ` does not exist in device-api, so no user can open the audit log page.
 - 16 unit test files cover the core services, routes, shared UI, the dashboard, devices and campaign pages; the firmware, users and create-campaign pages have no tests.
 
 ## Device simulator (OTA agent fleet)
@@ -341,27 +365,27 @@ The platform runs on a developer laptop for development and on one Google Cloud 
 
 ### Google Cloud demo
 
-| Item           | Choice                                                                                                                                    |
-| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| Server         | One e2-standard-2 VM (2 vCPU, 8 GB), Ubuntu 24.04, 30 GB disk, 4 GB swap, us-central1-a                                                   |
-| Address        | Static IP; site name `<ip-with-dashes>.sslip.io`                                                                                          |
-| HTTPS          | Caddy reverse proxy with automatic Let's Encrypt certificates                                                                             |
-| Open ports     | 80 and 443; SSH (22) from the project's default firewall rule                                                                             |
-| Secrets        | Generated on first run into `/opt/dmp-demo/demo.env` (mode 600): JWT secret, user passwords, MinIO keys                                   |
-| Browser origin | device-api allows the site address through `APP_CORS_ALLOWED_ORIGINS`                                                                     |
-| Signing keys   | Docker volume `firmware_keys`                                                                                                             |
-| Memory limits  | Jaeger keeps at most 20,000 traces, capped at 768 MB; without it, Jaeger grew to 5.6 GB in 3 days and pushed the other services into swap |
-| Cost           | About $55 a month running, about $1.80 a day; covered by the $300 trial credit                                                            |
+| Item           | Choice                                                                                                                                          |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| Server         | One e2-standard-2 VM (2 vCPU, 8 GB), Ubuntu 24.04, 30 GB disk, 4 GB swap, us-central1-a                                                         |
+| Address        | Static IP; site name `<ip-with-dashes>.sslip.io`                                                                                                |
+| HTTPS          | Caddy reverse proxy with automatic Let's Encrypt certificates                                                                                   |
+| Open ports     | 80 and 443; SSH (22) from the project's default firewall rule                                                                                   |
+| Secrets        | Generated on first run into `/opt/dmp-demo/demo.env` (mode 600): JWT secret (shared by device-api and firmware-api), user passwords, MinIO keys |
+| Browser origin | device-api allows the site address through `APP_CORS_ALLOWED_ORIGINS`                                                                           |
+| Signing keys   | Docker volume `firmware_keys`                                                                                                                   |
+| Memory limits  | Jaeger keeps at most 20,000 traces, capped at 768 MB; without it, Jaeger grew to 5.6 GB in 3 days and pushed the other services into swap       |
+| Cost           | About $55 a month running, about $1.80 a day; covered by the $300 trial credit                                                                  |
 
 ### Request routing (Caddy)
 
-| Path                                    | Service                                 |
-| --------------------------------------- | --------------------------------------- |
-| /api/v1/firmware\*, /api/v1/campaigns\* | firmware-api:3001                       |
-| /api/v1/telemetry\*                     | telemetry-api:3002                      |
-| /api/v1/\*                              | device-api:8080 (actuator not routed)   |
-| s3.\<site\>                             | MinIO, for presigned firmware downloads |
-| everything else                         | admin portal                            |
+| Path                                                          | Service                                 |
+| ------------------------------------------------------------- | --------------------------------------- |
+| /api/v1/firmware\*, /api/v1/campaigns\*, /api/v1/audit-logs\* | firmware-api:3001                       |
+| /api/v1/telemetry\*                                           | telemetry-api:3002                      |
+| /api/v1/\*                                                    | device-api:8080 (actuator not routed)   |
+| s3.\<site\>                                                   | MinIO, for presigned firmware downloads |
+| everything else                                               | admin portal                            |
 
 ### Scripts
 
@@ -373,26 +397,26 @@ A redeploy copies only the code and rebuilds what changed, about 5 minutes; the 
 
 ## Areas of improvement
 
-The most urgent gap is security between services: firmware-api and telemetry-api accept requests without a sign-in token, so on the public demo anyone who finds the address can upload firmware or start a campaign. Four items should be fixed before the platform is shown beyond a controlled demo.
+The most urgent gap is security between services: firmware-api and telemetry-api still accept most requests without a sign-in token, so on the public demo anyone who finds the address can upload firmware or start a campaign. Such actions are now recorded in the audit trail as `anonymous`, with the client address. Four items should be fixed before the platform is shown beyond a controlled demo.
 
-| Priority              | Area               | Gap                                                                                                                                 | Recommended change                                                                                                   |
-| --------------------- | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| P0 - before wider use | Security           | firmware-api and telemetry-api do not check tokens; audit entries record the actor as "system"                                      | Validate device-api JWTs in both services, add permissions for firmware and campaigns, record the real user          |
-| P0 - before wider use | Security           | The MQTT broker allows anonymous clients, so anyone on the network can send OTA commands or fake telemetry                          | Per-device credentials or client certificates, and topic access rules per device                                     |
-| P0 - before wider use | Device identity    | Device certificates are metadata only; the simulator posts heartbeats with the admin account                                        | Issue real X.509 certificates and authenticate devices with mutual TLS or device tokens                              |
-| P0 - before wider use | OTA campaigns      | A top-level `pauseOnErrorRate` in the create request is ignored; only `metadata.pauseOnErrorRate` works                             | Read the documented field, or reject the request when it is set                                                      |
-| P1 - next             | Scalability        | Refresh tokens, telemetry state and the campaign engine live in one process's memory, so no service can run more than one copy      | Move shared state to Redis or Postgres; run the campaign scheduler with a lock or a single leader                    |
-| P1 - next             | Observability      | firmware-api and telemetry-api export no metrics or traces; the p95 latency panel is empty; Kafka has no dashboard                  | Add OpenTelemetry to the Node services, enable latency histograms, add an OTA and Kafka dashboard                    |
-| P1 - next             | Alerting           | Health alerts are computed on each request; nothing is stored, acknowledged or sent                                                 | Store alert state, add acknowledge and resolve, notify by email or chat; add Prometheus alert rules for the services |
-| P1 - next             | Admin portal       | The audit log page is a placeholder and needs `AUDIT_READ`, which no role has                                                       | Build the audit page over campaign and firmware audit APIs; add the permission                                       |
-| P1 - next             | Access control     | Users are defined in configuration; there is no way to add a user or reset a password                                               | Store users in the database with an admin screen, or connect single sign-on                                          |
-| P1 - next             | Code quality       | `ota-update-create-page` fails 16 lint rules (old `*ngIf`/`*ngFor` templates, constructor injection), so the portal lint step fails | Move it to built-in control flow and `inject()`                                                                      |
-| P1 - next             | Testing            | Portal pages have few tests and there is no end-to-end test in CI                                                                   | Add end-to-end tests for sign-in, firmware upload and a campaign with rollback, using the simulator                  |
-| P2 - later            | Cloud architecture | One VM with self-hosted Postgres, Kafka and MinIO; no backups or failover                                                           | Cloud SQL, Cloud Storage, Secret Manager, a KMS key for firmware signing, and Cloud Run or GKE                       |
-| P2 - later            | Live updates       | The portal polls every 2 to 5 seconds per open page                                                                                 | Push updates with server-sent events or WebSockets                                                                   |
-| P2 - later            | Demo hardening     | SSH is open to the internet; the site uses an sslip.io name; Swagger UI is on                                                       | Limit SSH to known addresses, use a company domain, turn Swagger off in production                                   |
-| P2 - later            | Codebase           | `notification-service`, `ota-update-service` and `web-admin` are unused stubs or an older UI; EMQX runs but is unused               | Remove them or mark them as experimental                                                                             |
-| P2 - later            | Data               | Telemetry keeps 30 days of raw rows in Postgres with no downsampling                                                                | Use a time-series store or TimescaleDB with rollups for long-term trends                                             |
+| Priority              | Area               | Gap                                                                                                                                   | Recommended change                                                                                                                             |
+| --------------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| P0 - before wider use | Security           | firmware-api checks a token only when one is sent (and only the audit log requires one); telemetry-api checks none                    | Require a valid token on every firmware-api and telemetry-api endpoint except the ones devices call, and add firmware and campaign permissions |
+| P0 - before wider use | Security           | The MQTT broker allows anonymous clients, so anyone on the network can send OTA commands or fake telemetry                            | Per-device credentials or client certificates, and topic access rules per device                                                               |
+| P0 - before wider use | Device identity    | Device certificates are metadata only; the simulator posts heartbeats with the admin account                                          | Issue real X.509 certificates and authenticate devices with mutual TLS or device tokens                                                        |
+| P0 - before wider use | OTA campaigns      | A top-level `pauseOnErrorRate` in the create request is ignored; only `metadata.pauseOnErrorRate` works                               | Read the documented field, or reject the request when it is set                                                                                |
+| P1 - next             | Scalability        | Refresh tokens, telemetry state and the campaign engine live in one process's memory, so no service can run more than one copy        | Move shared state to Redis or Postgres; run the campaign scheduler with a lock or a single leader                                              |
+| P1 - next             | Observability      | firmware-api and telemetry-api export no metrics or traces; the p95 latency panel is empty; Kafka has no dashboard                    | Add OpenTelemetry to the Node services, enable latency histograms, add an OTA and Kafka dashboard                                              |
+| P1 - next             | Alerting           | Health alerts are computed on each request; nothing is stored, acknowledged or sent                                                   | Store alert state, add acknowledge and resolve, notify by email or chat; add Prometheus alert rules for the services                           |
+| P1 - next             | Access control     | Users are defined in configuration; there is no way to add a user or reset a password                                                 | Store users in the database with an admin screen, or connect single sign-on                                                                    |
+| P1 - next             | Audit coverage     | The audit trail covers firmware, campaigns and signing keys, but not sign-ins, user role changes or device registration in device-api | Have device-api write its events to the same trail (shared table or an audit topic), including failed sign-ins                                 |
+| P1 - next             | Code quality       | `ota-update-create-page` fails 16 lint rules (old `*ngIf`/`*ngFor` templates, constructor injection), so the portal lint step fails   | Move it to built-in control flow and `inject()`                                                                                                |
+| P1 - next             | Testing            | Portal pages have few tests and there is no end-to-end test in CI                                                                     | Add end-to-end tests for sign-in, firmware upload and a campaign with rollback, using the simulator                                            |
+| P2 - later            | Cloud architecture | One VM with self-hosted Postgres, Kafka and MinIO; no backups or failover                                                             | Cloud SQL, Cloud Storage, Secret Manager, a KMS key for firmware signing, and Cloud Run or GKE                                                 |
+| P2 - later            | Live updates       | The portal polls every 2 to 5 seconds per open page                                                                                   | Push updates with server-sent events or WebSockets                                                                                             |
+| P2 - later            | Demo hardening     | SSH is open to the internet; the site uses an sslip.io name; Swagger UI is on                                                         | Limit SSH to known addresses, use a company domain, turn Swagger off in production                                                             |
+| P2 - later            | Codebase           | `notification-service`, `ota-update-service` and `web-admin` are unused stubs or an older UI; EMQX runs but is unused                 | Remove them or mark them as experimental                                                                                                       |
+| P2 - later            | Data               | Telemetry keeps 30 days of raw rows in Postgres with no downsampling                                                                  | Use a time-series store or TimescaleDB with rollups for long-term trends                                                                       |
 
 ## Keeping this document current
 

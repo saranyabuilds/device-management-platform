@@ -1,4 +1,4 @@
-import { HttpClient, HttpContext, HttpParams } from '@angular/common/http';
+import { HttpClient, HttpContext, HttpParams, HttpResponse } from '@angular/common/http';
 import { inject, Injectable } from '@angular/core';
 import { Observable } from 'rxjs';
 import { environment } from '../../../environments/environment';
@@ -33,6 +33,15 @@ export class ApiService {
     return this.http.get(this.url(path), {
       params: this.params(params),
       responseType: 'blob',
+    });
+  }
+
+  /** A file download that also returns the response headers (file name, flags). */
+  downloadWithHeaders(path: string, params?: ApiQueryParams): Observable<HttpResponse<Blob>> {
+    return this.http.get(this.url(path), {
+      params: this.params(params),
+      responseType: 'blob',
+      observe: 'response',
     });
   }
 

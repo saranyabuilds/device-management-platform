@@ -4,10 +4,13 @@ import { FirmwareService } from './firmware.service';
 import { DeviceRegistryService } from './device-registry.service';
 import { MqttPublisherService } from './mqtt-publisher.service';
 import { CampaignRepositoryService } from './campaign.repository';
+import { AuditService } from './audit.service';
+import { requestContext } from '../auth/request-context';
 import { CampaignDeviceStatus, CampaignStatus } from '@device-management-platform/firmware-domain';
 
 describe('CampaignService', () => {
   let service: CampaignService;
+  let auditService: AuditService;
   let firmwareService: {
     getFirmware: jest.Mock;
     getDownloadUrl: jest.Mock;
@@ -34,6 +37,7 @@ describe('CampaignService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         CampaignService,
+        AuditService,
         { provide: FirmwareService, useValue: firmwareService },
         { provide: DeviceRegistryService, useValue: deviceRegistryService },
         { provide: MqttPublisherService, useValue: mqttPublisher },
@@ -50,6 +54,7 @@ describe('CampaignService', () => {
     }).compile();
 
     service = module.get<CampaignService>(CampaignService);
+    auditService = module.get<AuditService>(AuditService);
     repository = module.get(CampaignRepositoryService);
   });
 
@@ -232,6 +237,87 @@ describe('CampaignService', () => {
 
     const cancelled = await service.cancelCampaign(campaign.id, 'operator', 'Stop rollout');
     expect(cancelled.status).toBe(CampaignStatus.Cancelled);
+  });
+
+  describe('audit trail', () => {
+    const user = {
+      id: 'u-1',
+      email: 'release.manager@example.com',
+      name: 'Release Manager',
+      roles: ['ADMIN'],
+      permissions: ['AUDIT_READ'],
+    };
+    const createSimple = () =>
+      service.createCampaign({
+        name: 'Audited campaign',
+        firmwareId: 'fw-1',
+        targetModelIds: ['model-1'],
+        targetRules: [],
+        triggerOnApproval: true,
+        totalDurationSeconds: 3600,
+        stages: [
+          {
+            stageNumber: 1,
+            stageName: 'Stage 1',
+            devicePercentage: 100,
+            pauseCondition: 'none',
+            waitDurationSeconds: 0,
+          },
+        ],
+      });
+
+    beforeEach(() => {
+      firmwareService.getFirmware.mockResolvedValue({
+        id: 'fw-1',
+        modelId: 'model-1',
+        version: '1.0.0',
+        isApproved: true,
+      });
+    });
+
+    it('records the signed-in user, with approval and cancellation as their own actions', async () => {
+      await requestContext.run({ user, ipAddress: '203.0.113.7' }, async () => {
+        const campaign = await createSimple();
+        await service.approveCampaign(campaign.id);
+        await service.cancelCampaign(campaign.id, undefined, 'Stop rollout');
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+
+      const { items } = await auditService.query({ source: 'campaign' });
+      expect(items.map((event) => event.action).sort()).toEqual([
+        'APPROVED',
+        'CANCELLED',
+        'CREATED',
+      ]);
+      for (const event of items) {
+        expect(event.actor).toBe('release.manager@example.com');
+        expect(event.actorName).toBe('Release Manager');
+        expect(event.ipAddress).toBe('203.0.113.7');
+        expect(event.resourceName).toBe('Audited campaign');
+      }
+      expect(items.find((event) => event.action === 'CANCELLED')?.details).toEqual({
+        reason: 'Stop rollout',
+      });
+    });
+
+    it('records work the service does on its own as "system"', async () => {
+      const campaign = await createSimple();
+      await new Promise((resolve) => setImmediate(resolve));
+      const { items } = await auditService.query({ search: campaign.id });
+      expect(items[0].actor).toBe('system');
+    });
+
+    it("keeps a deleted campaign's history and records the deletion", async () => {
+      const campaign = await createSimple();
+      await requestContext.run({ user, ipAddress: null }, () =>
+        service.deleteCampaign(campaign.id),
+      );
+      await new Promise((resolve) => setImmediate(resolve));
+
+      const { items } = await auditService.query({ search: campaign.id });
+      expect(items.map((event) => event.action).sort()).toEqual(['CREATED', 'DELETED']);
+      expect(items.find((event) => event.action === 'DELETED')?.actor).toBe(user.email);
+    });
   });
 
   it('records verified rollback success from device acknowledgement', async () => {

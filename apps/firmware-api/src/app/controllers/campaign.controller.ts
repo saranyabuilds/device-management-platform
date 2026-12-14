@@ -96,6 +96,6 @@ export class CampaignController {
 
   @Post(':id/cancel')
   async cancel(@Param('id') id: string, @Body() body: { reason?: string }) {
-    return this.campaignService.cancelCampaign(id, 'system', body?.reason);
+    return this.campaignService.cancelCampaign(id, undefined, body?.reason);
   }
 }

@@ -1036,7 +1036,12 @@ export class OtaUpdateDetailPageComponent implements OnInit, OnDestroy {
     switch (entry.eventType) {
       case 'CREATED':
         return `Campaign created for v${d['version'] ?? '?'}`;
+      case 'APPROVED':
+        return 'Rollout approved';
+      case 'CANCELLED':
+        return d['reason'] ? `Campaign cancelled: ${d['reason']}` : 'Campaign cancelled';
       case 'STARTED':
+        // Entries written before APPROVED existed recorded approval as STARTED.
         return d['approved']
           ? 'Rollout approved'
           : `Rollout started: ${d['targetDevices']} devices matched`;
@@ -1045,6 +1050,7 @@ export class OtaUpdateDetailPageComponent implements OnInit, OnDestroy {
       case 'STAGE_COMPLETED':
         return `Stage "${d['stage']}" finished: ${d['succeeded']}/${d['devices']} updated`;
       case 'PAUSED':
+        // Entries written before CANCELLED existed recorded cancellation as PAUSED.
         if (d['cancelled']) return 'Campaign cancelled';
         if (d['automatic']) {
           return `Paused automatically: failure rate ${Number(d['failureRate']).toFixed(0)}% reached the ${d['threshold']}% threshold`;

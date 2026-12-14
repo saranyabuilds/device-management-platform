@@ -101,6 +101,8 @@ services:
       PRESIGNED_URL_EXPIRATION_SECONDS: '900'
       MQTT_BROKER_URL: mqtt://mqtt:1883
       DEVICE_REGISTRY_URL: http://device-api:8080
+      # Same secret as device-api: firmware-api checks sign-in tokens to record who did what.
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET}
       DEVICE_REGISTRY_EMAIL: admin@example.com
       DEVICE_REGISTRY_PASSWORD: ${ADMIN_USER_PASSWORD}
       # Kept on the firmware_keys volume, so uploads stay verifiable across restarts.

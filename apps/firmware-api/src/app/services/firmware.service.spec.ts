@@ -1,3 +1,4 @@
+import { AuditService } from './audit.service';
 import { Test, TestingModule } from '@nestjs/testing';
 import { FirmwareService } from './firmware.service';
 import { S3Service } from './s3.service';
@@ -26,6 +27,7 @@ describe('FirmwareService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         FirmwareService,
+        AuditService,
         {
           provide: S3Service,
           useValue: {

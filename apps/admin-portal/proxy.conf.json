@@ -9,6 +9,11 @@
     "secure": false,
     "changeOrigin": true
   },
+  "/api/v1/audit-logs": {
+    "target": "http://localhost:3001",
+    "secure": false,
+    "changeOrigin": true
+  },
   "/api/v1/telemetry": {
     "target": "http://localhost:3002",
     "secure": false,

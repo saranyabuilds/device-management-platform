@@ -1,3 +1,5 @@
+import { AuditService } from '../services/audit.service';
+import { requestContext } from '../auth/request-context';
 import { Test, TestingModule } from '@nestjs/testing';
 import { FirmwareController } from './firmware.controller';
 import { FirmwareService } from '../services/firmware.service';
@@ -26,6 +28,7 @@ describe('FirmwareController', () => {
     const module: TestingModule = await Test.createTestingModule({
       controllers: [FirmwareController],
       providers: [
+        AuditService,
         {
           provide: FirmwareService,
           useValue: {
@@ -171,10 +174,12 @@ describe('FirmwareController', () => {
 
       (service.approveFirmware as jest.Mock).mockResolvedValue(mockFirmware);
 
-      const result = await controller.approveFirmware('fw-123', mockRequest);
+      const result = await asUser('approver@example.com', () =>
+        controller.approveFirmware('fw-123', mockRequest),
+      );
 
       expect(result).toEqual(mockFirmware);
-      expect(service.approveFirmware).toHaveBeenCalledWith('fw-123', 'approver-user');
+      expect(service.approveFirmware).toHaveBeenCalledWith('fw-123', 'approver@example.com');
     });
   });
 
@@ -184,9 +189,51 @@ describe('FirmwareController', () => {
 
       (service.deleteFirmware as jest.Mock).mockResolvedValue(undefined);
 
-      await controller.deleteFirmware('fw-123', mockRequest);
+      await asUser('admin@example.com', () => controller.deleteFirmware('fw-123', mockRequest));
 
-      expect(service.deleteFirmware).toHaveBeenCalledWith('fw-123', 'admin-user');
+      expect(service.deleteFirmware).toHaveBeenCalledWith('fw-123', 'admin@example.com');
+    });
+
+    it('records a request without a sign-in token as anonymous', async () => {
+      (service.deleteFirmware as jest.Mock).mockResolvedValue(undefined);
+
+      await requestContext.run({ user: null, ipAddress: null }, () =>
+        controller.deleteFirmware('fw-123', {} as any),
+      );
+
+      expect(service.deleteFirmware).toHaveBeenCalledWith('fw-123', 'anonymous');
+    });
+  });
+
+  describe('rotateSigningKey', () => {
+    it('records the rotation in the audit trail', async () => {
+      const audit = new AuditService();
+      const auditController = new FirmwareController(
+        service,
+        {
+          getSigningKeyInfo: () => ({ publicKeyId: 'old-key' }),
+          rotateSigningKey: () => ({ publicKeyId: 'new-key', publicKey: 'PEM' }),
+        } as any,
+        audit,
+      );
+
+      await asUser('security@example.com', () => auditController.rotateSigningKey({} as any));
+
+      const { items } = await audit.query({ source: 'signing-key' });
+      expect(items[0]).toMatchObject({
+        action: 'KEY_ROTATED',
+        actor: 'security@example.com',
+        resourceId: 'new-key',
+        details: { previousKeyId: 'old-key', newKeyId: 'new-key' },
+      });
     });
   });
 });
+
+/** Runs as if a request with this user's access token were being handled. */
+function asUser<T>(email: string, action: () => Promise<T>): Promise<T> {
+  return requestContext.run(
+    { user: { id: email, email, name: null, roles: [], permissions: [] }, ipAddress: null },
+    action,
+  );
+}

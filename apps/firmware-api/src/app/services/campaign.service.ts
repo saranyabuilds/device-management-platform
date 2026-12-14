@@ -20,6 +20,8 @@ import { FirmwareService } from './firmware.service';
 import { DeviceRegistryService } from './device-registry.service';
 import { MqttPublisherService } from './mqtt-publisher.service';
 import { CampaignRepositoryService } from './campaign.repository';
+import { AuditService } from './audit.service';
+import { currentActor } from '../auth/request-context';
 
 interface DeviceStatus {
   deviceId: string;
@@ -45,12 +47,14 @@ interface CampaignAuditEntry {
   campaignId: string;
   eventType:
     | 'CREATED'
+    | 'APPROVED'
     | 'STARTED'
     | 'STAGE_STARTED'
     | 'STAGE_COMPLETED'
     | 'PAUSED'
     | 'RESUMED'
     | 'COMPLETED'
+    | 'CANCELLED'
     | 'DEVICE_RETRIED'
     | 'ROLLBACK_STARTED'
     | 'ROLLBACK_COMPLETED'
@@ -121,6 +125,7 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
     private readonly deviceRegistryService: DeviceRegistryService,
     private readonly mqttPublisher: MqttPublisherService,
     private readonly campaignRepositoryService: CampaignRepositoryService,
+    private readonly auditService: AuditService,
   ) {}
 
   async onModuleInit(): Promise<void> {
@@ -171,14 +176,27 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
     campaign: StoredCampaign,
     eventType: CampaignAuditEntry['eventType'],
     details: Record<string, unknown>,
-    actor = 'system',
+    actor: string = currentActor(),
   ): void {
-    campaign.auditEntries.push({
+    const entry = {
       id: randomUUID(),
       campaignId: campaign.id,
       eventType,
       actor,
       timestamp: new Date().toISOString(),
+      details,
+    };
+    campaign.auditEntries.push(entry);
+    // Also into the platform audit trail, which outlives the campaign.
+    this.auditService.recordInBackground({
+      id: entry.id,
+      occurredAt: entry.timestamp,
+      actor,
+      source: 'campaign',
+      action: eventType,
+      resourceType: 'campaign',
+      resourceId: campaign.id,
+      resourceName: campaign.name,
       details,
     });
   }
@@ -261,8 +279,19 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
   }
 
   async deleteCampaign(id: string): Promise<void> {
+    const campaign = this.campaigns.get(id);
     this.campaigns.delete(id);
     await this.campaignRepositoryService.delete(id);
+    if (campaign) {
+      await this.auditService.record({
+        source: 'campaign',
+        action: 'DELETED',
+        resourceType: 'campaign',
+        resourceId: id,
+        resourceName: campaign.name,
+        details: { status: campaign.status, firmwareId: campaign.firmwareId },
+      });
+    }
   }
 
   async pauseCampaign(id: string): Promise<StoredCampaign> {
@@ -930,7 +959,7 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  async approveCampaign(id: string, actor = 'system'): Promise<StoredCampaign> {
+  async approveCampaign(id: string, actor?: string): Promise<StoredCampaign> {
     const campaign = this.campaigns.get(id);
     if (!campaign) throw new Error(`Campaign not found: ${id}`);
     if (campaign.status !== CampaignStatus.PendingApproval) {
@@ -938,13 +967,13 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
     }
     campaign.status = CampaignStatus.Scheduled;
     campaign.updatedAt = new Date().toISOString();
-    this.audit(campaign, 'STARTED', { approved: true }, actor);
+    this.audit(campaign, 'APPROVED', {}, actor);
     this.campaigns.set(id, campaign);
     await this.persistCampaign(campaign);
     return campaign;
   }
 
-  async cancelCampaign(id: string, actor = 'system', reason?: string): Promise<StoredCampaign> {
+  async cancelCampaign(id: string, actor?: string, reason?: string): Promise<StoredCampaign> {
     const campaign = this.campaigns.get(id);
     if (!campaign) throw new Error(`Campaign not found: ${id}`);
     if (
@@ -957,7 +986,7 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
     campaign.canceledAt = new Date().toISOString();
     campaign.updatedAt = campaign.canceledAt;
     campaign.metadata = { ...campaign.metadata, cancellationReason: reason ?? null };
-    this.audit(campaign, 'PAUSED', { cancelled: true, reason: reason ?? null }, actor);
+    this.audit(campaign, 'CANCELLED', { reason: reason ?? null }, actor);
     this.campaigns.set(id, campaign);
     await this.persistCampaign(campaign);
     return campaign;

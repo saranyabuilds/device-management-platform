@@ -19,7 +19,8 @@ describe('CampaignController', () => {
     await controller.rollback('cmp-1', noBody);
     await controller.retry('cmp-1', noBody);
 
-    expect(campaignService.cancelCampaign).toHaveBeenCalledWith('cmp-1', 'system', undefined);
+    // No actor: the service records the signed-in user from the request context.
+    expect(campaignService.cancelCampaign).toHaveBeenCalledWith('cmp-1', undefined, undefined);
     expect(campaignService.rollbackFailedDevices).toHaveBeenCalledWith('cmp-1', undefined);
     expect(campaignService.retryFailedDevices).toHaveBeenCalledWith('cmp-1', { deviceIds: [] });
   });

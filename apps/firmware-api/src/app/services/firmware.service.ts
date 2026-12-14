@@ -17,6 +17,7 @@ import { S3Service } from './s3.service';
 import { CryptoService } from './crypto.service';
 import { randomUUID } from 'crypto';
 import { FirmwareRepositoryService } from './firmware.repository';
+import { AuditService } from './audit.service';
 
 interface FirmwareRepository {
   [key: string]: FirmwareMetadata;
@@ -43,6 +44,7 @@ export class FirmwareService implements OnModuleInit {
     private s3Service: S3Service,
     private cryptoService: CryptoService,
     private firmwareRepositoryService: FirmwareRepositoryService,
+    private auditService: AuditService,
   ) {}
 
   async onModuleInit(): Promise<void> {
@@ -302,6 +304,18 @@ export class FirmwareService implements OnModuleInit {
     };
     this.auditRepository[auditEntry.id] = auditEntry;
     await this.firmwareRepositoryService.addAudit(auditEntry);
+    const { modelId, version } = entry.details as { modelId?: string; version?: string };
+    await this.auditService.record({
+      id: auditEntry.id,
+      occurredAt: auditEntry.timestamp,
+      actor: entry.actor,
+      source: 'firmware',
+      action: entry.operation,
+      resourceType: 'firmware',
+      resourceId: entry.firmwareId,
+      resourceName: modelId && version ? `${modelId} ${version}` : null,
+      details: entry.details,
+    });
   }
 
   /**

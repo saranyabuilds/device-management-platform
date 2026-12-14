@@ -18,6 +18,10 @@
 	handle /api/v1/campaigns* {
 		reverse_proxy firmware-api:3001
 	}
+	# The platform audit trail is kept by firmware-api.
+	handle /api/v1/audit-logs* {
+		reverse_proxy firmware-api:3001
+	}
 	handle /api/v1/telemetry* {
 		reverse_proxy telemetry-api:3002
 	}

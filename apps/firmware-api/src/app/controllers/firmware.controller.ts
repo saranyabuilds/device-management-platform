@@ -19,6 +19,8 @@ import { FirmwareService } from '../services/firmware.service';
 import { FirmwareMetadata, FirmwareDownloadUrl } from '@device-management-platform/firmware-domain';
 import { Request } from 'express';
 import { CryptoService } from '../services/crypto.service';
+import { AuditService } from '../services/audit.service';
+import { currentActor } from '../auth/request-context';
 
 @Controller('firmware')
 export class FirmwareController {
@@ -27,6 +29,7 @@ export class FirmwareController {
   constructor(
     private firmwareService: FirmwareService,
     private cryptoService: CryptoService,
+    private auditService: AuditService,
   ) {}
 
   /**
@@ -99,8 +102,18 @@ export class FirmwareController {
    * Rotate signing key
    */
   @Post('signing-key/rotate')
-  rotateSigningKey(@Req() req: Request) {
-    return this.cryptoService.rotateSigningKey(this.getActor(req));
+  async rotateSigningKey(@Req() req: Request) {
+    const previousKeyId = this.cryptoService.getSigningKeyInfo().publicKeyId;
+    const rotated = this.cryptoService.rotateSigningKey(this.getActor(req));
+    await this.auditService.record({
+      source: 'signing-key',
+      action: 'KEY_ROTATED',
+      resourceType: 'signing-key',
+      resourceId: rotated.publicKeyId,
+      resourceName: `Firmware signing key ${rotated.publicKeyId}`,
+      details: { previousKeyId, newKeyId: rotated.publicKeyId, algorithm: 'RSA-2048' },
+    });
+    return rotated;
   }
 
   /**
@@ -189,10 +202,11 @@ export class FirmwareController {
   }
 
   /**
-   * Extract actor (user) from request
+   * The signed-in user's email (from the device-api access token), or "anonymous" for a request
+   * without one. The request is kept in the signature so callers stay explicit about the source.
    */
-  private getActor(req: Request): string {
-    // In production, extract from JWT token
-    return (req.user as any)?.username || 'system';
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  private getActor(_req: Request): string {
+    return currentActor();
   }
 }
