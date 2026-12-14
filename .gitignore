@@ -35,3 +35,7 @@ services/*/.mvn/apache-maven-*
 
 # Local runtime data, such as firmware signing keys
 /.local/
+
+# device-api certificate authority created on local runs (holds the CA private key)
+services/device-api/data/
+.device-simulator/

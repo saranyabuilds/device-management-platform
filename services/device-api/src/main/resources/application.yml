@@ -91,6 +91,14 @@ app:
         issuer-name: ${DEVICE_CERTIFICATE_ISSUER_NAME:Device Management Local CA}
         issuer-id: ${DEVICE_CERTIFICATE_ISSUER_ID:urn:device-management:local-ca}
         validity: ${DEVICE_CERTIFICATE_VALIDITY:365d}
+    # Device certificate authority. keyDir holds the CA key (back it up); publishDir is shared
+    # with the MQTT broker (CA certificate, revocation list, broker TLS certificate and key).
+    ca:
+      key-dir: ${DEVICE_CA_KEY_DIR:./data/device-ca}
+      publish-dir: ${DEVICE_CA_PUBLISH_DIR:./data/device-ca/public}
+      broker-hostnames: ${DEVICE_CA_BROKER_HOSTNAMES:localhost,mqtt}
+      crl-validity: ${DEVICE_CA_CRL_VALIDITY:7d}
+      device-token-max-lifetime: ${DEVICE_TOKEN_MAX_LIFETIME:10m}
     heartbeat:
       mqtt-topic: ${DEVICE_HEARTBEAT_TOPIC:devices/{serialNumber}/heartbeat}
       timeout: ${DEVICE_HEARTBEAT_TIMEOUT:5m}

@@ -3,6 +3,7 @@ package com.devicemanagement.deviceapi.service;
 import com.devicemanagement.deviceapi.config.DeviceHeartbeatProperties;
 import com.devicemanagement.deviceapi.config.DeviceRegistrationProperties;
 import com.devicemanagement.deviceapi.dto.DeviceCertificateMetadata;
+import com.devicemanagement.deviceapi.pki.DeviceCertificateService;
 import com.devicemanagement.deviceapi.dto.DeviceCreateRequest;
 import com.devicemanagement.deviceapi.dto.DeviceEventResponse;
 import com.devicemanagement.deviceapi.dto.DeviceFirmwareHistoryResponse;
@@ -20,6 +21,7 @@ import com.devicemanagement.deviceapi.exception.DuplicateDeviceException;
 import com.devicemanagement.deviceapi.persistence.DeviceEntity;
 import com.devicemanagement.deviceapi.persistence.DeviceRepository;
 import jakarta.persistence.criteria.Predicate;
+import java.security.PublicKey;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDateTime;
@@ -69,19 +71,19 @@ public class DeviceServiceImpl implements DeviceService {
   private final DeviceRepository deviceRepository;
   private final DeviceRegistrationProperties registrationProperties;
   private final DeviceHeartbeatProperties heartbeatProperties;
-  private final DeviceCertificateGenerator certificateGenerator;
+  private final DeviceCertificateService certificateService;
   private final Clock clock;
 
   public DeviceServiceImpl(
       DeviceRepository deviceRepository,
       DeviceRegistrationProperties registrationProperties,
       DeviceHeartbeatProperties heartbeatProperties,
-      DeviceCertificateGenerator certificateGenerator,
+      DeviceCertificateService certificateService,
       Clock clock) {
     this.deviceRepository = deviceRepository;
     this.registrationProperties = registrationProperties;
     this.heartbeatProperties = heartbeatProperties;
-    this.certificateGenerator = certificateGenerator;
+    this.certificateService = certificateService;
     this.clock = clock;
   }
 
@@ -89,6 +91,11 @@ public class DeviceServiceImpl implements DeviceService {
   public DeviceResponse createDevice(DeviceCreateRequest request) {
     String normalizedSerialNumber = normalizeSerialNumber(request.serialNumber());
     validateSerialNumber(normalizedSerialNumber);
+    // A device that already has its key pair can be given its certificate at registration.
+    PublicKey publicKey =
+        StringUtils.hasText(request.publicKeyPem())
+            ? DeviceCertificateService.parsePublicKey(request.publicKeyPem())
+            : null;
 
     log.debug("Registering device with serialNumber={}", normalizedSerialNumber);
 
@@ -98,9 +105,6 @@ public class DeviceServiceImpl implements DeviceService {
 
     LocalDateTime now = now();
     String deviceId = UUID.randomUUID().toString();
-    DeviceCertificateMetadata certificate =
-        certificateGenerator.issueCertificate(deviceId, normalizedSerialNumber);
-
     DeviceEntity device = new DeviceEntity();
     device.setId(deviceId);
     device.setSerialNumber(normalizedSerialNumber);
@@ -113,9 +117,11 @@ public class DeviceServiceImpl implements DeviceService {
     device.setOnboardingStatus(DeviceOnboardingStatus.PENDING_ACTIVATION.name());
     device.setConnectivityStatus(DeviceConnectivityStatus.UNKNOWN.name());
     device.setLastSeenAt(null);
-    applyCertificate(device, certificate);
     device.setCreatedAt(now);
     device.setUpdatedAt(now);
+    if (publicKey != null) {
+      certificateService.applyNewCertificate(device, publicKey);
+    }
 
     try {
       // Flush now so a concurrent registration of the same serial number surfaces here
@@ -129,7 +135,7 @@ public class DeviceServiceImpl implements DeviceService {
     log.info(
         "Device registered successfully with serialNumber={} certificateId={}",
         normalizedSerialNumber,
-        response.certificate().certificateId());
+        response.certificate() == null ? "none" : response.certificate().certificateId());
     return response;
   }
 
@@ -316,7 +322,7 @@ public class DeviceServiceImpl implements DeviceService {
                 ? "HEALTHY"
                 : "CRITICAL",
             device.certificate() == null
-                ? "Certificate metadata is missing"
+                ? "No certificate issued; the device cannot connect to the broker"
                 : "Certificate status is " + device.certificate().status()),
         new DeviceHealthIndicatorResponse(
             "Onboarding",
@@ -348,16 +354,19 @@ public class DeviceServiceImpl implements DeviceService {
               null,
               null));
     }
+    if (device.certificate() != null && device.certificate().issuedAt() != null) {
+      events.add(
+          new DeviceEventResponse(
+              device.certificate().issuedAt(),
+              "CERTIFICATE_ISSUED",
+              "INFO",
+              "device-api",
+              "Device certificate issued",
+              null,
+              null));
+    }
     events.addAll(
         List.of(
-            new DeviceEventResponse(
-                device.updatedAt(),
-                "CERTIFICATE_ISSUED",
-                "INFO",
-                "device-api",
-                "Device certificate metadata issued",
-                null,
-                null),
             new DeviceEventResponse(
                 device.createdAt(),
                 "DEVICE_REGISTERED",
@@ -424,17 +433,6 @@ public class DeviceServiceImpl implements DeviceService {
         .expiresAt(device.getCertificateExpiresAt())
         .status(device.getCertificateStatus())
         .build();
-  }
-
-  private void applyCertificate(DeviceEntity device, DeviceCertificateMetadata certificate) {
-    device.setCertificateId(certificate.certificateId());
-    device.setCertificateIssuerId(certificate.issuerId());
-    device.setCertificateIssuerName(certificate.issuerName());
-    device.setCertificateSubject(certificate.subject());
-    device.setCertificateFingerprintSha256(certificate.fingerprintSha256());
-    device.setCertificateIssuedAt(databasePrecision(certificate.issuedAt()));
-    device.setCertificateExpiresAt(databasePrecision(certificate.expiresAt()));
-    device.setCertificateStatus(certificate.status());
   }
 
   private DuplicateDeviceException duplicateDevice(String serialNumber) {

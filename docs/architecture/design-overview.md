@@ -68,33 +68,39 @@ device-api is the system of record for devices and users: it registers devices, 
 
 ### Components
 
-| Component                                         | Responsibility                                                                                             |
-| ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| DeviceController, DeviceServiceImpl               | Register, list, filter, export and profile devices; ingest heartbeats                                      |
-| DeviceCertificateGenerator                        | Issues certificate metadata at registration (ID `devcert-<uuid>`, subject `CN=<serial>`, 365-day validity) |
-| DeviceHeartbeatScheduler                          | Runs every heartbeat timeout (default 5 min) and marks devices with no recent heartbeat offline            |
-| AuthController, JwtTokenService                   | Login, refresh, logout, current user; HMAC-signed access tokens (15 min)                                   |
-| RefreshTokenStore                                 | Refresh tokens (7 days), stored as hashes and rotated on every refresh                                     |
-| UserAuthenticationService                         | Users seeded from configuration, passwords hashed with BCrypt and checked against the password policy      |
-| RoleManagementService, AccessManagementController | Roles, permissions and user role assignments, stored in the database                                       |
-| CorrelationIdFilter                               | Adds `X-Correlation-ID` to every request and log line                                                      |
-| SecurityConfig                                    | JWT resource server, role checks, CORS (allowed origins set by `app.cors.allowed-origins`)                 |
+| Component                                             | Responsibility                                                                                                          |
+| ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| DeviceController, DeviceServiceImpl                   | Register, list, filter, export and profile devices; ingest heartbeats                                                   |
+| DeviceCertificateAuthority                            | The device CA (EC P-256, 10 years): issues device certificates, the broker's server certificate and the revocation list |
+| DeviceCertificateService, DeviceCertificateController | Issue, reissue and revoke a device's certificate; publish the revocation list                                           |
+| DeviceTokenVerifier, DeviceTokenAuthenticationFilter  | Checks device-signed tokens (`Authorization: Device <jwt>`) against the device's current certificate                    |
+| DeviceHeartbeatScheduler                              | Runs every heartbeat timeout (default 5 min) and marks devices with no recent heartbeat offline                         |
+| AuthController, JwtTokenService                       | Login, refresh, logout, current user; HMAC-signed access tokens (15 min)                                                |
+| RefreshTokenStore                                     | Refresh tokens (7 days), stored as hashes and rotated on every refresh                                                  |
+| UserAuthenticationService                             | Users seeded from configuration, passwords hashed with BCrypt and checked against the password policy                   |
+| RoleManagementService, AccessManagementController     | Roles, permissions and user role assignments, stored in the database                                                    |
+| CorrelationIdFilter                                   | Adds `X-Correlation-ID` to every request and log line                                                                   |
+| SecurityConfig                                        | JWT resource server, role checks, CORS (allowed origins set by `app.cors.allowed-origins`)                              |
 
 ### API
 
-| Method and path                                                       | Permission   | Purpose                                                      |
-| --------------------------------------------------------------------- | ------------ | ------------------------------------------------------------ |
-| POST /api/v1/auth/login, /refresh, /logout                            | none         | Sign in, renew, sign out                                     |
-| GET /api/v1/auth/me                                                   | signed in    | Current user and permissions                                 |
-| POST /api/v1/devices                                                  | DEVICE_WRITE | Register a device                                            |
-| POST /api/v1/devices/{serial}/heartbeat                               | DEVICE_WRITE | Record a heartbeat; sets firmware version and last-seen time |
-| GET /api/v1/devices, /export, /{serial}, /{serial}/profile            | DEVICE_READ  | Inventory, CSV export, detail, profile                       |
-| GET /api/v1/users                                                     | USER_READ    | Users and their roles                                        |
-| GET, POST, PUT /api/v1/roles, PUT /users/{id}/roles, GET /permissions | ROLE_MANAGE  | Role management                                              |
+| Method and path                                                       | Permission                         | Purpose                                                                                 |
+| --------------------------------------------------------------------- | ---------------------------------- | --------------------------------------------------------------------------------------- |
+| POST /api/v1/auth/login, /refresh, /logout                            | none                               | Sign in, renew, sign out                                                                |
+| GET /api/v1/auth/me                                                   | signed in                          | Current user and permissions                                                            |
+| POST /api/v1/devices                                                  | DEVICE_WRITE                       | Register a device; with `publicKeyPem`, also issue its certificate                      |
+| POST /api/v1/devices/{serial}/heartbeat                               | DEVICE_WRITE, or the device itself | Record a heartbeat; sets firmware version and last-seen time                            |
+| POST /api/v1/devices/{serial}/certificate                             | DEVICE_WRITE                       | Issue a certificate for the device's public key; replaces (and revokes) the current one |
+| DELETE /api/v1/devices/{serial}/certificate                           | DEVICE_WRITE                       | Revoke the device's certificate; the broker disconnects it                              |
+| GET /api/v1/devices/ca                                                | none                               | The device CA certificate (PEM), for devices to trust the broker                        |
+| GET /api/v1/devices, /export, /{serial}, /{serial}/profile            | DEVICE_READ                        | Inventory, CSV export, detail, profile                                                  |
+| GET /api/v1/users                                                     | USER_READ                          | Users and their roles                                                                   |
+| GET, POST, PUT /api/v1/roles, PUT /users/{id}/roles, GET /permissions | ROLE_MANAGE                        | Role management                                                                         |
 
 ### Data model
 
-- **devices**: serial number (unique, 6 to 64 characters, `^[A-Z0-9][A-Z0-9-]*$`), model, firmware version, customer, location, status, registration, onboarding and connectivity status, last-seen time, and certificate fields.
+- **devices**: serial number (unique, 6 to 64 characters, `^[A-Z0-9][A-Z0-9-]*$`), model, firmware version, customer, location, status, registration, onboarding and connectivity status, last-seen time, and its current certificate (ID = hex serial, subject, validity, status, PEM).
+- **device_certificate_revocations**: every revoked certificate (ID, device serial, revoked time, reason: revoked or superseded); the source of the revocation list.
 - **roles**, **role_permissions**, **user_role_assignments**: four system roles (SUPER_ADMIN, ADMIN, OPERATOR, VIEWER) over thirteen permissions. device-api enforces DEVICE_READ, DEVICE_WRITE, USER_READ, USER_WRITE and ROLE_MANAGE; firmware-api and telemetry-api enforce AUDIT_READ, FIRMWARE_READ, FIRMWARE_WRITE, CAMPAIGN_READ, CAMPAIGN_WRITE, RELEASE_APPROVE, SIGNING_KEY_MANAGE and TELEMETRY_READ. System roles are re-applied at every startup, so new permissions reach existing databases without a migration.
 
 | Role        | Permissions                                                                                                                                        |
@@ -107,14 +113,25 @@ device-api is the system of record for devices and users: it registers devices, 
 ### Key flows
 
 1. **Sign-in**: the email and password are checked against the BCrypt hash; the service returns a 15-minute access token and a 7-day refresh token. The portal refreshes before expiry.
-2. **Heartbeat**: a device (or the simulator acting for it) posts its firmware version; device-api updates `last_seen_at` and sets the device online.
+2. **Heartbeat**: a device posts its firmware version with a token it signed itself; device-api updates `last_seen_at` and sets the device online.
 3. **Offline detection**: the scheduler marks every device whose last heartbeat is older than the timeout as offline.
 
 ### Design notes
 
 - Users are defined in configuration, not the database; only their role assignments are stored. Passwords come from environment variables, and the cloud deployment generates them.
 - Refresh tokens live in memory, so a restart signs everyone out.
-- Certificates are metadata only: no key pair is generated and devices do not authenticate with them.
+- A device's identity is its own key pair, which never leaves the device. device-api signs its public key into a certificate (CN = serial, client-auth only, 365 days). Registering without a key leaves the device without a certificate, so it cannot reach the broker.
+- Device tokens are ES256 (or RS256) JWTs signed with the device key: subject = serial, audience `device-api`, lifetime at most 10 minutes (`DEVICE_TOKEN_MAX_LIFETIME`). They are accepted only for the device's own heartbeat and only while its certificate is valid.
+- The CA private key is in `DEVICE_CA_KEY_DIR` (mode 0600). device-api writes `ca.crt`, `crl.pem`, `broker.crt` and `broker.key` to `DEVICE_CA_PUBLISH_DIR` for the broker; the broker certificate names `DEVICE_CA_BROKER_HOSTNAMES` and is renewed 30 days before expiry. The revocation list is valid for 7 days (`DEVICE_CA_CRL_VALIDITY`) and is rewritten when a certificate is revoked or the list is past half its validity, checked at startup and daily (`DEVICE_CA_CRL_REFRESH_CRON`).
+
+### MQTT broker access
+
+| Listener | Who                 | How they sign in                                                 | Allowed topics                                                                                                                                               |
+| -------- | ------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 1883     | Services (internal) | User name and password; no anonymous access                      | firmware-api: send `devices/+/ota/update`, `ota/dead-letter/#`, read acks; telemetry-api: read heartbeat and telemetry; exporter: `$SYS/#`                   |
+| 8883     | Devices             | TLS 1.2+ with a client certificate from the device CA; user = CN | Its own topics only: read `devices/{serial}/ota/update`; send `devices/{serial}/telemetry`, `devices/{serial}/heartbeat`, `campaigns/+/devices/{serial}/ack` |
+
+The broker (`infra/mosquitto`) builds its password file from `MQTT_*_PASSWORD` at startup and waits for device-api to publish the CA files. Revoking a certificate stops new connections at once; to cut off a device that is already connected, the broker's entrypoint watches `crl.pem` and restarts the broker when it changes, so every device reconnects within a few seconds.
 
 ## Firmware management and signing (firmware-api)
 
@@ -327,9 +344,10 @@ The device simulator stands in for real hardware: it runs a fleet of virtual dev
 ### Device lifecycle
 
 1. **Register**: each device (serial `SIM-<MODEL>-001` and up) is created in device-api, or reused with the version the registry already has.
-2. **Report**: heartbeats every 15 s to device-api over HTTP and to `devices/{serial}/heartbeat` over MQTT; readings (battery, temperature, CPU, memory) every 5 s to `devices/{serial}/telemetry`.
-3. **Update**: on a command from `devices/{serial}/ota/update`, the device downloads the file, checks the SHA-256 checksum and the RSA signature against the public key fetched from firmware-api, waits a simulated install time, and acknowledges each step.
-4. **Report the result**: success sets the new version; a failure reports the reason and keeps the old version.
+2. **Identity**: each device keeps a P-256 key in the credentials folder (`OTA_AGENT_CREDENTIALS_DIR`, default `.device-simulator/credentials`). It reuses its certificate while it is current and matches the registry, and otherwise asks device-api for a new one. The simulator signs in (operator account) only to register devices and request certificates.
+3. **Report**: each device has its own MQTT connection on the TLS listener (`mqtts://localhost:8883` by default). Heartbeats every 15 s to device-api over HTTP, signed with the device key, and to `devices/{serial}/heartbeat` over MQTT; readings (battery, temperature, CPU, memory) every 5 s to `devices/{serial}/telemetry`.
+4. **Update**: on a command from `devices/{serial}/ota/update`, the device downloads the file, checks the SHA-256 checksum and the RSA signature against the public key fetched from firmware-api, waits a simulated install time, and acknowledges each step.
+5. **Report the result**: success sets the new version; a failure reports the reason and keeps the old version.
 
 ### Settings
 
@@ -383,17 +401,19 @@ The platform runs on a developer laptop for development and on one Google Cloud 
 
 ### Google Cloud demo
 
-| Item           | Choice                                                                                                                                                         |
-| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Server         | One e2-standard-2 VM (2 vCPU, 8 GB), Ubuntu 24.04, 30 GB disk, 4 GB swap, us-central1-a                                                                        |
-| Address        | Static IP; site name `<ip-with-dashes>.sslip.io`                                                                                                               |
-| HTTPS          | Caddy reverse proxy with automatic Let's Encrypt certificates                                                                                                  |
-| Open ports     | 80 and 443; SSH (22) from the project's default firewall rule                                                                                                  |
-| Secrets        | Generated on first run into `/opt/dmp-demo/demo.env` (mode 600): JWT secret (shared by device-api, firmware-api and telemetry-api), user passwords, MinIO keys |
-| Browser origin | device-api allows the site address through `APP_CORS_ALLOWED_ORIGINS`                                                                                          |
-| Signing keys   | Docker volume `firmware_keys`                                                                                                                                  |
-| Memory limits  | Jaeger keeps at most 20,000 traces, capped at 768 MB; without it, Jaeger grew to 5.6 GB in 3 days and pushed the other services into swap                      |
-| Cost           | About $55 a month running, about $1.80 a day; covered by the $300 trial credit                                                                                 |
+| Item           | Choice                                                                                                                                                                                                                        |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Server         | One e2-standard-2 VM (2 vCPU, 8 GB), Ubuntu 24.04, 30 GB disk, 4 GB swap, us-central1-a                                                                                                                                       |
+| Address        | Static IP; site name `<ip-with-dashes>.sslip.io`                                                                                                                                                                              |
+| HTTPS          | Caddy reverse proxy with automatic Let's Encrypt certificates                                                                                                                                                                 |
+| Open ports     | 80 and 443; SSH (22) from the project's default firewall rule                                                                                                                                                                 |
+| Secrets        | Generated on first run into `/opt/dmp-demo/demo.env` (mode 600): JWT secret (shared by device-api, firmware-api and telemetry-api), user passwords, MinIO keys, MQTT service passwords (added to an existing file if missing) |
+| Device CA      | Docker volume `device_ca` (CA key, device-api only); `device_ca_public` (certificate, revocation list, broker key) mounted read-only into the broker                                                                          |
+| Browser origin | device-api allows the site address through `APP_CORS_ALLOWED_ORIGINS`                                                                                                                                                         |
+| Signing keys   | Docker volume `firmware_keys`                                                                                                                                                                                                 |
+| Simulator      | Signs in as the operator; device keys and certificates in volume `simulator_credentials`; connects to `mqtts://mqtt:8883`                                                                                                     |
+| Memory limits  | Jaeger keeps at most 20,000 traces, capped at 768 MB; without it, Jaeger grew to 5.6 GB in 3 days and pushed the other services into swap                                                                                     |
+| Cost           | About $55 a month running, about $1.80 a day; covered by the $300 trial credit                                                                                                                                                |
 
 ### Request routing (Caddy)
 
@@ -415,24 +435,23 @@ A redeploy copies only the code and rebuilds what changed, about 5 minutes; the 
 
 ## Areas of improvement
 
-The most urgent gap is device security: the MQTT broker accepts anonymous clients and devices have no real identity, so anyone on the network can send OTA commands or fake telemetry. Every HTTP API now requires a sign-in token and a permission. Two items should be fixed before the platform is shown beyond a controlled demo.
+Every HTTP API requires a sign-in token and a permission, and devices connect to the broker with their own certificate. The largest remaining gaps are scale (one copy of each service) and operations (metrics, alerting, backups).
 
-| Priority              | Area               | Gap                                                                                                                                   | Recommended change                                                                                                   |
-| --------------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| P0 - before wider use | Security           | The MQTT broker allows anonymous clients, so anyone on the network can send OTA commands or fake telemetry                            | Per-device credentials or client certificates, and topic access rules per device                                     |
-| P0 - before wider use | Device identity    | Device certificates are metadata only; the simulator posts heartbeats with the admin account                                          | Issue real X.509 certificates and authenticate devices with mutual TLS or device tokens                              |
-| P1 - next             | Scalability        | Refresh tokens, telemetry state and the campaign engine live in one process's memory, so no service can run more than one copy        | Move shared state to Redis or Postgres; run the campaign scheduler with a lock or a single leader                    |
-| P1 - next             | Observability      | firmware-api and telemetry-api export no metrics or traces; the p95 latency panel is empty; Kafka has no dashboard                    | Add OpenTelemetry to the Node services, enable latency histograms, add an OTA and Kafka dashboard                    |
-| P1 - next             | Alerting           | Health alerts are computed on each request; nothing is stored, acknowledged or sent                                                   | Store alert state, add acknowledge and resolve, notify by email or chat; add Prometheus alert rules for the services |
-| P1 - next             | Access control     | Users are defined in configuration; there is no way to add a user or reset a password                                                 | Store users in the database with an admin screen, or connect single sign-on                                          |
-| P1 - next             | Audit coverage     | The audit trail covers firmware, campaigns and signing keys, but not sign-ins, user role changes or device registration in device-api | Have device-api write its events to the same trail (shared table or an audit topic), including failed sign-ins       |
-| P1 - next             | Code quality       | `ota-update-create-page` fails 16 lint rules (old `*ngIf`/`*ngFor` templates, constructor injection), so the portal lint step fails   | Move it to built-in control flow and `inject()`                                                                      |
-| P1 - next             | Testing            | Portal pages have few tests and there is no end-to-end test in CI                                                                     | Add end-to-end tests for sign-in, firmware upload and a campaign with rollback, using the simulator                  |
-| P2 - later            | Cloud architecture | One VM with self-hosted Postgres, Kafka and MinIO; no backups or failover                                                             | Cloud SQL, Cloud Storage, Secret Manager, a KMS key for firmware signing, and Cloud Run or GKE                       |
-| P2 - later            | Live updates       | The portal polls every 2 to 5 seconds per open page                                                                                   | Push updates with server-sent events or WebSockets                                                                   |
-| P2 - later            | Demo hardening     | SSH is open to the internet; the site uses an sslip.io name; Swagger UI is on                                                         | Limit SSH to known addresses, use a company domain, turn Swagger off in production                                   |
-| P2 - later            | Codebase           | `notification-service`, `ota-update-service` and `web-admin` are unused stubs or an older UI; EMQX runs but is unused                 | Remove them or mark them as experimental                                                                             |
-| P2 - later            | Data               | Telemetry keeps 30 days of raw rows in Postgres with no downsampling                                                                  | Use a time-series store or TimescaleDB with rollups for long-term trends                                             |
+| Priority   | Area               | Gap                                                                                                                                   | Recommended change                                                                                                   |
+| ---------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| P1 - next  | Scalability        | Refresh tokens, telemetry state and the campaign engine live in one process's memory, so no service can run more than one copy        | Move shared state to Redis or Postgres; run the campaign scheduler with a lock or a single leader                    |
+| P1 - next  | Observability      | firmware-api and telemetry-api export no metrics or traces; the p95 latency panel is empty; Kafka has no dashboard                    | Add OpenTelemetry to the Node services, enable latency histograms, add an OTA and Kafka dashboard                    |
+| P1 - next  | Alerting           | Health alerts are computed on each request; nothing is stored, acknowledged or sent                                                   | Store alert state, add acknowledge and resolve, notify by email or chat; add Prometheus alert rules for the services |
+| P1 - next  | Access control     | Users are defined in configuration; there is no way to add a user or reset a password                                                 | Store users in the database with an admin screen, or connect single sign-on                                          |
+| P1 - next  | Audit coverage     | The audit trail covers firmware, campaigns and signing keys, but not sign-ins, user role changes or device registration in device-api | Have device-api write its events to the same trail (shared table or an audit topic), including failed sign-ins       |
+| P1 - next  | Code quality       | `ota-update-create-page` fails 16 lint rules (old `*ngIf`/`*ngFor` templates, constructor injection), so the portal lint step fails   | Move it to built-in control flow and `inject()`                                                                      |
+| P1 - next  | Testing            | Portal pages have few tests and there is no end-to-end test in CI                                                                     | Add end-to-end tests for sign-in, firmware upload and a campaign with rollback, using the simulator                  |
+| P1 - next  | Device identity    | Revoking a certificate restarts the broker, briefly disconnecting every device; the CA key is a file on the server                    | Use a broker that can drop one session (EMQX, or a Mosquitto plugin); keep the CA key in a KMS or HSM                |
+| P2 - later | Cloud architecture | One VM with self-hosted Postgres, Kafka and MinIO; no backups or failover                                                             | Cloud SQL, Cloud Storage, Secret Manager, a KMS key for firmware signing, and Cloud Run or GKE                       |
+| P2 - later | Live updates       | The portal polls every 2 to 5 seconds per open page                                                                                   | Push updates with server-sent events or WebSockets                                                                   |
+| P2 - later | Demo hardening     | SSH is open to the internet; the site uses an sslip.io name; Swagger UI is on                                                         | Limit SSH to known addresses, use a company domain, turn Swagger off in production                                   |
+| P2 - later | Codebase           | `notification-service`, `ota-update-service` and `web-admin` are unused stubs or an older UI; EMQX runs but is unused                 | Remove them or mark them as experimental                                                                             |
+| P2 - later | Data               | Telemetry keeps 30 days of raw rows in Postgres with no downsampling                                                                  | Use a time-series store or TimescaleDB with rollups for long-term trends                                             |
 
 ## Keeping this document current
 

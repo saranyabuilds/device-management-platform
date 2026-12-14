@@ -29,7 +29,12 @@ ENV NODE_ENV=production
 ENV OTA_AGENT_CONTROL_HOST=0.0.0.0
 
 COPY --from=build /workspace/dist/tools/device-simulator ./
-RUN npm install --omit=dev --no-audit --no-fund
+RUN npm install --omit=dev --no-audit --no-fund \
+  && mkdir -p /var/lib/device-simulator \
+  && chown node:node /var/lib/device-simulator
+
+# Each device's private key and certificate; mount a volume here so they survive restarts.
+ENV OTA_AGENT_CREDENTIALS_DIR=/var/lib/device-simulator
 
 USER node
 

@@ -37,7 +37,7 @@ class PersistenceAcrossRestartIntegrationTest {
       registered =
           devices.createDevice(
               new DeviceCreateRequest(
-                  "sn-restart-0001", "thermostat-x1", "1.0.0", "acme-corp", "Plant A"));
+                  "sn-restart-0001", "thermostat-x1", "1.0.0", "acme-corp", "Plant A", TestKeys.publicKeyPem()));
       devices.ingestHeartbeat(
           "SN-RESTART-0001", new DeviceHeartbeatRequest(Instant.now(), "1.0.1", null));
 
@@ -54,6 +54,7 @@ class PersistenceAcrossRestartIntegrationTest {
       assertThat(reloaded.firmwareVersion()).isEqualTo("1.0.1");
       assertThat(reloaded.connectivityStatus()).isEqualTo("ONLINE");
       assertThat(reloaded.location()).isEqualTo("Plant A");
+      assertThat(registered.certificate().status()).isEqualTo("ISSUED");
       assertThat(reloaded.certificate()).isEqualTo(registered.certificate());
       assertThat(reloaded.createdAt()).isEqualTo(registered.createdAt());
 

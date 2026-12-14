@@ -83,6 +83,10 @@ public class DeviceEntity implements Persistable<String> {
   @Column(name = "certificate_status")
   private String certificateStatus;
 
+  /** PEM of the issued certificate; null until one is issued. */
+  @Column(name = "certificate_pem")
+  private String certificatePem;
+
   @Column(name = "created_at", nullable = false, updatable = false)
   private LocalDateTime createdAt;
 

@@ -7,11 +7,13 @@ import com.devicemanagement.deviceapi.config.DeviceRegistrationProperties;
 import com.devicemanagement.deviceapi.dto.DeviceCreateRequest;
 import com.devicemanagement.deviceapi.dto.DeviceHeartbeatRequest;
 import com.devicemanagement.deviceapi.persistence.DeviceRepository;
+import com.devicemanagement.deviceapi.pki.DeviceCertificateService;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase;
 import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
@@ -32,12 +34,12 @@ class DeviceServiceImplTest {
             deviceRepository,
             registrationProperties,
             new DeviceHeartbeatProperties("devices/{serialNumber}/heartbeat", Duration.ofMinutes(5), false),
-            new DeviceCertificateGenerator(registrationProperties, clock),
+            Mockito.mock(DeviceCertificateService.class),
             clock);
 
     service.createDevice(
         new DeviceCreateRequest(
-            "SN-TIMEOUT-001", "Gateway-1000", "1.0.0", "customer-001", "Building A"));
+            "SN-TIMEOUT-001", "Gateway-1000", "1.0.0", "customer-001", "Building A", null));
     service.ingestHeartbeat(
         "SN-TIMEOUT-001",
         new DeviceHeartbeatRequest(Instant.parse("2026-06-19T17:00:00Z"), null, null));

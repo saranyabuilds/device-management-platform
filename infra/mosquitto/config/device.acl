@@ -1,0 +1,6 @@
+# Topic rules for devices on listener 8883. %u is the device's serial number, taken from the
+# common name of its client certificate, so a device can use only its own topics.
+pattern read devices/%u/ota/update
+pattern write devices/%u/telemetry
+pattern write devices/%u/heartbeat
+pattern write campaigns/+/devices/%u/ack

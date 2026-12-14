@@ -9,6 +9,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.devicemanagement.deviceapi.TestKeys;
 import com.devicemanagement.deviceapi.config.CorrelationIdFilter;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -54,9 +55,9 @@ class DeviceControllerIntegrationTest {
         .andExpect(jsonPath("$.status").value("ACTIVE"))
         .andExpect(jsonPath("$.registrationStatus").value("REGISTERED"))
         .andExpect(jsonPath("$.onboardingStatus").value("PENDING_ACTIVATION"))
-        .andExpect(jsonPath("$.certificate.certificateId").isNotEmpty())
+        .andExpect(jsonPath("$.certificate.certificateId", matchesPattern("[0-9a-f]+")))
         .andExpect(jsonPath("$.certificate.issuerId").value("urn:device-management:local-ca"))
-        .andExpect(jsonPath("$.certificate.subject").value("CN=SN-CREATE-001, OU=Devices, O=Device Management Platform"))
+        .andExpect(jsonPath("$.certificate.subject").value("CN=SN-CREATE-001,OU=Devices,O=Device Management Platform"))
         .andExpect(jsonPath("$.certificate.fingerprintSha256", matchesPattern("[0-9a-f]{64}")))
         .andExpect(jsonPath("$.certificate.status").value("ISSUED"))
         .andExpect(jsonPath("$.createdAt").isNotEmpty())
@@ -572,17 +573,20 @@ class DeviceControllerIntegrationTest {
         .andExpect(status().isCreated());
   }
 
+  /** A registration with the device's public key, so its certificate is issued at once. */
   private String deviceRequest(String serialNumber, String firmwareVersion) {
-    return """
-        {
-          "serialNumber": "%s",
-          "deviceModel": "Gateway-1000",
-          "firmwareVersion": "%s",
-          "customerId": "customer-001",
-          "location": "Building A"
-        }
-        """
-        .formatted(serialNumber, firmwareVersion);
+    try {
+      return objectMapper.writeValueAsString(
+          java.util.Map.of(
+              "serialNumber", serialNumber,
+              "deviceModel", "Gateway-1000",
+              "firmwareVersion", firmwareVersion,
+              "customerId", "customer-001",
+              "location", "Building A",
+              "publicKeyPem", TestKeys.publicKeyPem()));
+    } catch (com.fasterxml.jackson.core.JsonProcessingException exception) {
+      throw new IllegalStateException(exception);
+    }
   }
 
   private void ingestHeartbeat(String serialNumber, String timestamp) throws Exception {

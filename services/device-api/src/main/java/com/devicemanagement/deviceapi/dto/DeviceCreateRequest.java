@@ -18,4 +18,7 @@ public record DeviceCreateRequest(
     @NotBlank(message = "customerId is required")
         @Size(max = 255, message = "customerId must be at most 255 characters")
         String customerId,
-    @Size(max = 255, message = "location must be at most 255 characters") String location) {}
+    @Size(max = 255, message = "location must be at most 255 characters") String location,
+    /** Optional: the device's public key (PEM), to issue its certificate at registration. */
+    @Size(max = 4096, message = "publicKeyPem must be at most 4096 characters")
+        String publicKeyPem) {}

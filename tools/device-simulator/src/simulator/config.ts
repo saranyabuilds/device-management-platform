@@ -63,7 +63,7 @@ const defaults: SimulatorConfig = {
   updatesTopicTemplate: 'devices/{serialNumber}/updates',
   startedAt: new Date(),
   mqtt: {
-    brokerUrl: 'ssl://localhost:8883',
+    brokerUrl: 'ssl://localhost:8885',
     caFile: 'infra/emqx/certs/dev/ca.crt',
     usernameTemplate: 'device_{serialNumber}',
     passwordTemplate: 'dev-device-{serialNumber}-change-me',

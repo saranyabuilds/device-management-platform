@@ -1,0 +1,18 @@
+# Topic rules for the service accounts on listener 1883. Anything not listed is refused.
+
+user firmware-api
+# OTA commands to devices, and messages it gave up delivering.
+topic write devices/+/ota/update
+topic write ota/dead-letter/#
+# Device progress reports.
+topic read campaigns/+/devices/+/ack
+
+user telemetry-api
+topic read devices/+/telemetry
+topic read devices/+/heartbeat
+
+user exporter
+topic read $SYS/#
+
+user healthcheck
+topic write dmp/healthcheck

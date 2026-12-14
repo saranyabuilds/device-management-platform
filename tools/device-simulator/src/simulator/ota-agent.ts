@@ -9,6 +9,14 @@ import {
   nextMetrics,
   recoveredMetrics,
 } from './device-telemetry';
+import {
+  certificateIsCurrent,
+  deviceToken,
+  loadOrCreateKey,
+  publicKeyPem,
+  readCertificate,
+  saveCertificate,
+} from './device-identity';
 import { executeOtaCommand, type OtaCommand } from './ota-executor';
 
 /**
@@ -16,11 +24,15 @@ import { executeOtaCommand, type OtaCommand } from './ota-executor';
  * campaign engine and report back, the way real devices would.
  *
  * For each device it:
- *  1. registers the device in device-api (or reuses it if it already exists),
- *  2. listens on devices/{serialNumber}/ota/update,
- *  3. downloads the firmware, checks its SHA-256 and RSA signature, "installs" it,
- *  4. reports IN_PROGRESS, then SUCCESS or FAILED on campaigns/{campaignId}/devices/{serial}/ack,
- *  5. sends a heartbeat to device-api with its new firmware version.
+ *  1. registers the device in device-api (or reuses it if it already exists), with an account
+ *     holding DEVICE_WRITE, as a factory would when provisioning,
+ *  2. creates the device's own key pair and has device-api's CA issue its client certificate
+ *     (kept in the credentials folder and reused while it stays valid),
+ *  3. connects to the broker over TLS with that certificate and listens on
+ *     devices/{serialNumber}/ota/update (the broker allows it only its own topics),
+ *  4. downloads the firmware, checks its SHA-256 and RSA signature, "installs" it,
+ *  5. reports IN_PROGRESS, then SUCCESS or FAILED on campaigns/{campaignId}/devices/{serial}/ack,
+ *  6. sends heartbeats to device-api, signed with its own key (no user account).
  *
  * It also streams live telemetry like a real fleet: heartbeats on devices/{serial}/heartbeat and
  * readings (battery, temperature, CPU…) on devices/{serial}/telemetry. Faults can be switched on
@@ -36,8 +48,11 @@ export interface OtaAgentConfig {
   brokerUrl: string;
   deviceApiUrl: string;
   firmwareApiUrl: string;
+  /** Account used only to register devices and request their certificates (DEVICE_WRITE). */
   email: string;
   password: string;
+  /** Folder for the devices' private keys and certificates. */
+  credentialsDir: string;
   /** Firmware versions every device fails to install (to demo an automatic pause and rollback). */
   failVersions: string[];
   /** Chance (0–100) that any single update fails. */
@@ -61,6 +76,11 @@ export interface AgentDevice {
   metrics: DeviceMetrics;
   faults: Set<DeviceFault>;
   installing: boolean;
+  /** The device's private key (PEM) and client certificate, once provisioned. */
+  keyPem?: string;
+  certPem?: string;
+  /** The certificate device-api lists for the device, as a hex serial number. */
+  registryCertificateId?: string | null;
 }
 
 interface PublicKeyEntry {
@@ -76,11 +96,12 @@ const defaults: OtaAgentConfig = {
   firmwareVersion: '1.0.0',
   customerId: 'demo-customer',
   locations: ['berlin', 'munich', 'hamburg'],
-  brokerUrl: 'mqtt://localhost:1883',
+  brokerUrl: 'mqtts://localhost:8883',
   deviceApiUrl: 'http://localhost:8080',
   firmwareApiUrl: 'http://localhost:3001',
-  email: 'admin@example.com',
+  email: 'operator@example.com',
   password: 'ChangeMe123!',
+  credentialsDir: '.device-simulator/credentials',
   failVersions: [],
   failRate: 0,
   minInstallMs: 2000,
@@ -104,10 +125,12 @@ const usage = `Usage: pnpm simulate:ota -- [options]
   --heartbeat-interval <d>  how often devices send heartbeats (default 15s)
   --control-port <port>     local page to trigger alerts (default 3010, 0 = off)
   --control-host <address>  address the control page listens on (default 127.0.0.1)
-  --broker-url <url>        MQTT broker (default mqtt://localhost:1883)
+  --broker-url <url>        MQTT broker's device listener, TLS (default mqtts://localhost:8883)
   --device-api-url <url>    default http://localhost:8080
   --firmware-api-url <url>  default http://localhost:3001
-  --email / --password      device-api account with DEVICE_WRITE (default the local admin)
+  --email / --password      device-api account with DEVICE_WRITE, used to register devices and
+                            request their certificates (default the local operator)
+  --credentials-dir <dir>   device keys and certificates (default .device-simulator/credentials)
 `;
 
 export function parseOtaAgentConfig(
@@ -121,6 +144,7 @@ export function parseOtaAgentConfig(
     firmwareApiUrl: env.OTA_AGENT_FIRMWARE_API_URL ?? defaults.firmwareApiUrl,
     email: env.OTA_AGENT_EMAIL ?? defaults.email,
     password: env.OTA_AGENT_PASSWORD ?? defaults.password,
+    credentialsDir: env.OTA_AGENT_CREDENTIALS_DIR ?? defaults.credentialsDir,
     controlHost: env.OTA_AGENT_CONTROL_HOST ?? defaults.controlHost,
   };
 
@@ -199,6 +223,9 @@ export function parseOtaAgentConfig(
       case 'password':
         config.password = value;
         break;
+      case 'credentials-dir':
+        config.credentialsDir = value;
+        break;
       default:
         throw new Error(`Unsupported option: --${key}\n\n${usage}`);
     }
@@ -244,7 +271,9 @@ export function simulatedFailure(
 
 export class OtaAgent {
   private readonly devices: Map<string, AgentDevice>;
-  private client: MqttClient | null = null;
+  /** One MQTT connection per device, each with the device's own certificate. */
+  private readonly clients = new Map<string, MqttClient>();
+  private caPem = '';
   private heartbeatTimer: NodeJS.Timeout | null = null;
   private telemetryTimer: NodeJS.Timeout | null = null;
   private controlServer: Server | null = null;
@@ -273,6 +302,7 @@ export class OtaAgent {
     if (this.config.failRate > 0) this.log(`Random install failure rate: ${this.config.failRate}%`);
 
     await this.registerDevices();
+    await this.provisionCertificates();
     await this.refreshPublicKeys().catch((error) =>
       this.log(`! Could not load signing keys yet: ${error}`),
     );
@@ -300,14 +330,15 @@ export class OtaAgent {
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
     if (this.telemetryTimer) clearInterval(this.telemetryTimer);
     this.controlServer?.close();
-    this.client?.end(true);
+    for (const client of this.clients.values()) client.end(true);
   }
 
   // ---- live telemetry ---------------------------------------------------------------------
 
-  private publishMqtt(topic: string, payload: Record<string, unknown>): void {
-    if (!this.client?.connected) return;
-    this.client.publish(topic, JSON.stringify(payload), { qos: 0 });
+  private publishMqtt(device: AgentDevice, topic: string, payload: Record<string, unknown>): void {
+    const client = this.clients.get(device.serialNumber);
+    if (!client?.connected) return;
+    client.publish(topic, JSON.stringify(payload), { qos: 0 });
   }
 
   private publishTelemetry(): void {
@@ -318,7 +349,7 @@ export class OtaAgent {
         busy: device.installing,
         faults: device.faults,
       });
-      this.publishMqtt(`devices/${device.serialNumber}/telemetry`, {
+      this.publishMqtt(device, `devices/${device.serialNumber}/telemetry`, {
         timestamp: new Date().toISOString(),
         ...device.metrics,
       });
@@ -326,7 +357,7 @@ export class OtaAgent {
   }
 
   private publishHeartbeat(device: AgentDevice): void {
-    this.publishMqtt(`devices/${device.serialNumber}/heartbeat`, {
+    this.publishMqtt(device, `devices/${device.serialNumber}/heartbeat`, {
       timestamp: new Date().toISOString(),
       firmwareVersion: device.firmwareVersion,
       status: 'ONLINE',
@@ -366,7 +397,7 @@ export class OtaAgent {
   }
 
   private publishTelemetryFor(device: AgentDevice): void {
-    this.publishMqtt(`devices/${device.serialNumber}/telemetry`, {
+    this.publishMqtt(device, `devices/${device.serialNumber}/telemetry`, {
       timestamp: new Date().toISOString(),
       ...device.metrics,
     });
@@ -503,6 +534,7 @@ export class OtaAgent {
       });
       if (response.ok) {
         created += 1;
+        device.registryCertificateId = null;
         continue;
       }
       if (response.status !== 409) {
@@ -514,9 +546,15 @@ export class OtaAgent {
       existing += 1;
       const current = await this.deviceApi(`/api/v1/devices/${device.serialNumber}`);
       if (current.ok) {
-        const body = (await current.json()) as { firmwareVersion?: string; location?: string };
+        const body = (await current.json()) as {
+          firmwareVersion?: string;
+          location?: string;
+          certificate?: { certificateId?: string; status?: string } | null;
+        };
         device.firmwareVersion = body.firmwareVersion ?? device.firmwareVersion;
         device.location = body.location ?? device.location;
+        device.registryCertificateId =
+          body.certificate?.status === 'ISSUED' ? body.certificate.certificateId : null;
       }
     }
     this.log(`Device registry: ${created} registered, ${existing} already existed`);
@@ -525,14 +563,23 @@ export class OtaAgent {
     }
   }
 
+  /** The device reports to device-api itself, signing the request with its own key. */
   private async sendHeartbeat(device: AgentDevice): Promise<void> {
-    const response = await this.deviceApi(`/api/v1/devices/${device.serialNumber}/heartbeat`, {
-      method: 'POST',
-      body: JSON.stringify({
-        timestamp: new Date().toISOString(),
-        firmwareVersion: device.firmwareVersion,
-      }),
-    });
+    if (!device.keyPem) return;
+    const response = await fetch(
+      `${this.config.deviceApiUrl}/api/v1/devices/${device.serialNumber}/heartbeat`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Device ${deviceToken(device.serialNumber, device.keyPem)}`,
+        },
+        body: JSON.stringify({
+          timestamp: new Date().toISOString(),
+          firmwareVersion: device.firmwareVersion,
+        }),
+      },
+    );
     if (!response.ok) {
       this.log(`! Heartbeat for ${device.serialNumber} failed (${response.status})`);
     }
@@ -546,6 +593,47 @@ export class OtaAgent {
         this.log(`! Heartbeat for ${device.serialNumber} failed: ${error}`),
       );
     }
+  }
+
+  // ---- device certificates ----------------------------------------------------------------
+
+  /**
+   * Gives every device its key pair and a client certificate from device-api's CA. A stored
+   * certificate is reused while it is the one device-api lists for the device and still valid;
+   * otherwise (first run, revoked, new CA) a new one is requested for the same key.
+   */
+  private async provisionCertificates(): Promise<void> {
+    const ca = await fetch(`${this.config.deviceApiUrl}/api/v1/devices/ca`);
+    if (!ca.ok) throw new Error(`Could not fetch the device CA (${ca.status})`);
+    this.caPem = await ca.text();
+
+    let issued = 0;
+    for (const device of this.devices.values()) {
+      device.keyPem = loadOrCreateKey(this.config.credentialsDir, device.serialNumber);
+      const stored = readCertificate(this.config.credentialsDir, device.serialNumber);
+      if (
+        stored &&
+        certificateIsCurrent(stored, device.keyPem, this.caPem, device.registryCertificateId)
+      ) {
+        device.certPem = stored;
+        continue;
+      }
+      const response = await this.deviceApi(`/api/v1/devices/${device.serialNumber}/certificate`, {
+        method: 'POST',
+        body: JSON.stringify({ publicKeyPem: publicKeyPem(device.keyPem) }),
+      });
+      if (!response.ok) {
+        throw new Error(
+          `Certificate for ${device.serialNumber} failed (${response.status}): ${await response.text()}`,
+        );
+      }
+      device.certPem = ((await response.json()) as { certificatePem: string }).certificatePem;
+      saveCertificate(this.config.credentialsDir, device.serialNumber, device.certPem);
+      issued += 1;
+    }
+    this.log(
+      `Device certificates: ${issued} issued, ${this.devices.size - issued} reused (${this.config.credentialsDir})`,
+    );
   }
 
   // ---- signing keys -----------------------------------------------------------------------
@@ -575,23 +663,49 @@ export class OtaAgent {
 
   // ---- MQTT -------------------------------------------------------------------------------
 
-  private connectMqtt(): Promise<void> {
+  private async connectMqtt(): Promise<void> {
+    await Promise.all(Array.from(this.devices.values(), (device) => this.connectDevice(device)));
+    this.log(
+      `${this.clients.size} devices connected to ${this.config.brokerUrl} with their own certificates`,
+    );
+  }
+
+  /** Connects one device with its client certificate and subscribes to its own command topic. */
+  private connectDevice(device: AgentDevice): Promise<void> {
     return new Promise((resolve, reject) => {
+      const topic = `devices/${device.serialNumber}/ota/update`;
       const client = connect(this.config.brokerUrl, {
-        clientId: `ota-agent-${this.config.serialPrefix}-${process.pid}`,
+        clientId: device.serialNumber,
+        key: device.keyPem,
+        cert: device.certPem,
+        ca: this.caPem,
+        rejectUnauthorized: true,
         reconnectPeriod: 2000,
         connectTimeout: 10_000,
       });
-      this.client = client;
-      client.once('connect', () => {
-        client.subscribe('devices/+/ota/update', { qos: 1 }, (error) => {
-          if (error) return reject(error);
-          this.log(`Connected to MQTT ${this.config.brokerUrl}, listening on devices/+/ota/update`);
-          resolve();
+      this.clients.set(device.serialNumber, client);
+      let first = true;
+      client.on('connect', () => {
+        client.subscribe(topic, { qos: 1 }, (error, granted) => {
+          // The broker answers a refused subscription with reason code 128.
+          const refused =
+            error ?? (granted?.[0]?.qos === 128 ? new Error(`${topic} refused`) : null);
+          if (first) {
+            first = false;
+            return refused ? reject(refused) : resolve();
+          }
+          if (refused) this.log(`! ${device.serialNumber}: ${refused.message}`);
         });
       });
-      client.once('error', reject);
-      client.on('message', (topic, message) => void this.onCommand(topic, message));
+      client.on('error', (error) => {
+        if (first) {
+          first = false;
+          reject(new Error(`${device.serialNumber}: ${error.message}`));
+        } else {
+          this.log(`! ${device.serialNumber}: MQTT ${error.message}`);
+        }
+      });
+      client.on('message', (messageTopic, message) => void this.onCommand(messageTopic, message));
     });
   }
 
@@ -601,8 +715,9 @@ export class OtaAgent {
     payload: Record<string, unknown>,
   ): Promise<void> {
     return new Promise<void>((resolve, reject) => {
-      if (!this.client) return reject(new Error('MQTT not connected'));
-      this.client.publish(
+      const client = this.clients.get(serialNumber);
+      if (!client) return reject(new Error('MQTT not connected'));
+      client.publish(
         `campaigns/${campaignId}/devices/${serialNumber}/ack`,
         JSON.stringify({ ...payload, acknowledgedAt: new Date().toISOString() }),
         { qos: 1 },

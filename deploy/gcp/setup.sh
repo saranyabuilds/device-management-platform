@@ -21,6 +21,19 @@ log() { printf '\n==> %s\n' "$*"; }
 # Hex text of the given length (no pipe, so it cannot fail on SIGPIPE under pipefail).
 random_text() { openssl rand -hex "$(($1 / 2))"; }
 
+# Secrets added after the first deploy: appended to an existing secrets file when missing.
+add_missing_secrets() {
+  local name added=0
+  for name in MQTT_FIRMWARE_API_PASSWORD MQTT_TELEMETRY_API_PASSWORD MQTT_EXPORTER_PASSWORD \
+    MQTT_HEALTHCHECK_PASSWORD; do
+    if ! sudo grep -q "^$name=" "$ENV_FILE"; then
+      echo "$name=$(random_text 32)" | sudo tee -a "$ENV_FILE" >/dev/null
+      added=1
+    fi
+  done
+  if [[ $added == 1 ]]; then log "Added new secrets to $ENV_FILE"; fi
+}
+
 install_docker() {
   if command -v docker >/dev/null 2>&1 && sudo docker compose version >/dev/null 2>&1; then
     return
@@ -143,6 +156,7 @@ EOF
 install_docker
 add_swap
 create_secrets
+add_missing_secrets
 start_platform
 wait_until_ready
 print_summary

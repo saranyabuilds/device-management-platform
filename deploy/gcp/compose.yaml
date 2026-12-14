@@ -49,8 +49,12 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
       REDIS_URL: redis://redis:6379
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
-      MQTT_BROKER_URL: tcp://mqtt:1883
       JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET}
+      # Device certificate authority: the CA key stays in device_ca; device_ca_public is shared
+      # with the broker (CA certificate, revocation list, broker TLS certificate).
+      DEVICE_CA_KEY_DIR: /var/lib/device-api/ca
+      DEVICE_CA_PUBLISH_DIR: /var/lib/device-api/ca-public
+      DEVICE_CA_BROKER_HOSTNAMES: mqtt
       # The portal is served from this address; browsers send it as the Origin of API calls.
       APP_CORS_ALLOWED_ORIGINS: https://${SITE_HOST}
       ADMIN_USER_PASSWORD: ${ADMIN_USER_PASSWORD:?set ADMIN_USER_PASSWORD}
@@ -63,6 +67,9 @@ services:
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://jaeger:4318/v1/traces
       OTEL_RESOURCE_ATTRIBUTES: deployment.environment=demo
       JAVA_TOOL_OPTIONS: -Xmx512m
+    volumes:
+      - device_ca:/var/lib/device-api/ca
+      - device_ca_public:/var/lib/device-api/ca-public
     healthcheck:
       test:
         - CMD-SHELL
@@ -79,8 +86,6 @@ services:
       redis:
         condition: service_healthy
       kafka:
-        condition: service_healthy
-      mqtt:
         condition: service_healthy
 
   firmware-api:
@@ -100,6 +105,8 @@ services:
       FIRMWARE_S3_BUCKET: firmware-artifacts
       PRESIGNED_URL_EXPIRATION_SECONDS: '900'
       MQTT_BROKER_URL: mqtt://mqtt:1883
+      MQTT_USERNAME: firmware-api
+      MQTT_PASSWORD: ${MQTT_FIRMWARE_API_PASSWORD:?set MQTT_FIRMWARE_API_PASSWORD}
       DEVICE_REGISTRY_URL: http://device-api:8080
       # Same secret as device-api: firmware-api checks sign-in tokens on every request.
       JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET}
@@ -128,6 +135,8 @@ services:
     environment:
       TELEMETRY_DATABASE_URL: *database-url
       MQTT_BROKER_URL: mqtt://mqtt:1883
+      MQTT_USERNAME: telemetry-api
+      MQTT_PASSWORD: ${MQTT_TELEMETRY_API_PASSWORD:?set MQTT_TELEMETRY_API_PASSWORD}
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       KAFKAJS_NO_PARTITIONER_WARNING: '1'
       TELEMETRY_ONLINE_WINDOW_SECONDS: ${TELEMETRY_ONLINE_WINDOW_SECONDS:-90}
@@ -155,17 +164,23 @@ services:
       - --fail-versions=${SIM_FAIL_VERSIONS:-2.2.0}
       - --install-time=2s-6s
     environment:
-      OTA_AGENT_BROKER_URL: mqtt://mqtt:1883
+      # Devices connect with their own certificate on the TLS listener.
+      OTA_AGENT_BROKER_URL: mqtts://mqtt:8883
       OTA_AGENT_DEVICE_API_URL: http://device-api:8080
       OTA_AGENT_FIRMWARE_API_URL: http://firmware-api:3001
-      OTA_AGENT_EMAIL: admin@example.com
-      OTA_AGENT_PASSWORD: ${ADMIN_USER_PASSWORD}
+      # Registers devices and requests their certificates; needs DEVICE_WRITE only.
+      OTA_AGENT_EMAIL: operator@example.com
+      OTA_AGENT_PASSWORD: ${OPERATOR_USER_PASSWORD}
+    volumes:
+      - simulator_credentials:/var/lib/device-simulator
     ports:
       - '127.0.0.1:${SIM_CONTROL_PORT:-3010}:3010'
     depends_on:
       device-api:
         condition: service_healthy
       firmware-api:
+        condition: service_healthy
+      mqtt:
         condition: service_healthy
 
   # --- Infrastructure ----------------------------------------------------------------------------
@@ -224,20 +239,34 @@ services:
       retries: 12
       start_period: 30s
 
-  # Anonymous MQTT is acceptable only because port 1883 is not published: just the containers
-  # on this server can connect. Real devices need TLS and per-device credentials.
+  # MQTT broker. Services sign in with passwords on 1883; devices connect on 8883 with a client
+  # certificate from device-api's CA and may use only their own topics (infra/mosquitto).
+  # Neither port is published: the simulated devices run on this server. Real devices would need
+  # 8883 opened in the firewall.
   mqtt:
     <<: *restart
     image: eclipse-mosquitto:2.0
+    entrypoint: ['/entrypoint.sh']
+    environment:
+      MQTT_FIRMWARE_API_PASSWORD: ${MQTT_FIRMWARE_API_PASSWORD:?set MQTT_FIRMWARE_API_PASSWORD}
+      MQTT_TELEMETRY_API_PASSWORD: ${MQTT_TELEMETRY_API_PASSWORD:?set MQTT_TELEMETRY_API_PASSWORD}
+      MQTT_EXPORTER_PASSWORD: ${MQTT_EXPORTER_PASSWORD:?set MQTT_EXPORTER_PASSWORD}
+      MQTT_HEALTHCHECK_PASSWORD: ${MQTT_HEALTHCHECK_PASSWORD:?set MQTT_HEALTHCHECK_PASSWORD}
     volumes:
-      - ../../infra/mosquitto/config/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - ../../infra/mosquitto/config:/mosquitto/config:ro
+      - ../../infra/mosquitto/entrypoint.sh:/entrypoint.sh:ro
+      - device_ca_public:/mosquitto/ca:ro
       - mqtt_data:/mosquitto/data
     healthcheck:
       test:
-        ['CMD-SHELL', 'mosquitto_pub -h localhost -p 1883 -t dmp/healthcheck -m ok >/dev/null 2>&1']
+        - CMD-SHELL
+        - mosquitto_pub -h localhost -p 1883 -u healthcheck -P "$$MQTT_HEALTHCHECK_PASSWORD" -t dmp/healthcheck -m ok >/dev/null 2>&1
       interval: 10s
       timeout: 5s
       retries: 10
+    depends_on:
+      device-api:
+        condition: service_healthy
 
   # Firmware storage (S3 API). The KMS key enables the server-side encryption firmware-api asks for.
   minio:
@@ -327,6 +356,8 @@ services:
     image: sapcc/mosquitto-exporter:0.8.0
     environment:
       BROKER_ENDPOINT: tcp://mqtt:1883
+      MQTT_USER: exporter
+      MQTT_PASS: ${MQTT_EXPORTER_PASSWORD:?set MQTT_EXPORTER_PASSWORD}
     depends_on:
       mqtt:
         condition: service_healthy
@@ -338,6 +369,9 @@ volumes:
   redis_data:
   kafka_data:
   mqtt_data:
+  device_ca:
+  device_ca_public:
+  simulator_credentials:
   minio_data:
   firmware_keys:
   grafana_data:

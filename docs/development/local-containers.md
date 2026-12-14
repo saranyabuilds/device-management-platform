@@ -58,10 +58,10 @@ docker compose down -v
 | Redis                | `redis:6379`          | `localhost:${REDIS_PORT:-6379}`                  |
 | Kafka internal       | `kafka:9092`          | internal Compose network only                    |
 | Kafka external       | n/a                   | `localhost:${KAFKA_PORT:-9094}`                  |
-| MQTT                 | `mqtt:1883`           | `localhost:${MQTT_PORT:-1883}`                   |
-| MQTT WebSocket       | `mqtt:9001`           | `localhost:${MQTT_WEBSOCKET_PORT:-9001}`         |
+| MQTT (services)      | `mqtt:1883`           | `localhost:${MQTT_PORT:-1883}`                   |
+| MQTT (devices, mTLS) | `mqtt:8883`           | `localhost:${MQTT_TLS_PORT:-8883}`               |
 | EMQX MQTT            | `emqx:1883`           | `localhost:${EMQX_MQTT_PORT:-1884}`              |
-| EMQX MQTT TLS        | `emqx:8883`           | `localhost:${EMQX_MQTT_TLS_PORT:-8883}`          |
+| EMQX MQTT TLS        | `emqx:8883`           | `localhost:${EMQX_MQTT_TLS_PORT:-8885}`          |
 | EMQX WebSocket       | `emqx:8083`           | `localhost:${EMQX_WEBSOCKET_PORT:-8083}`         |
 | EMQX Dashboard       | `emqx:18083`          | `http://localhost:${EMQX_DASHBOARD_PORT:-18083}` |
 | Loki                 | `loki:3100`           | `http://localhost:${LOKI_PORT:-3100}`            |
@@ -96,21 +96,48 @@ POSTGRES_URL=jdbc:postgresql://localhost:5432/device_management
 REDIS_URL=redis://localhost:6379
 KAFKA_BOOTSTRAP_SERVERS=localhost:9094
 MQTT_BROKER_URL=tcp://localhost:1883
-MQTT_SECURE_BROKER_URL=ssl://localhost:8883
+MQTT_SECURE_BROKER_URL=ssl://localhost:8885
 ```
 
 The current Spring Boot `device-api` does not yet require these infrastructure
 services at runtime; the variables are provided as stable local defaults for
 future integration work.
 
+## Mosquitto Sign-In
+
+Mosquitto has no anonymous access. It has two listeners:
+
+- `1883` for services, with a user name and password. The accounts are
+  `firmware-api`, `telemetry-api`, `exporter` and `healthcheck`; their passwords
+  come from `MQTT_*_PASSWORD` in `.env` (local defaults are in `.env.example`).
+  Topic rules are in `infra/mosquitto/config/service.acl`.
+- `8883` for devices, with TLS and a client certificate issued by device-api.
+  A device may use only its own topics (`infra/mosquitto/config/device.acl`).
+
+The broker reads its CA files from `services/device-api/data/device-ca/public`,
+which device-api creates on its first start (from source, or with the `apps`
+profile). Start device-api once before `docker compose up mqtt`; until then the
+broker waits for the files.
+
+firmware-api and telemetry-api run from source need their own account in their
+`apps/<app>/.env.local`, for example:
+
+```text
+MQTT_USERNAME=telemetry-api
+MQTT_PASSWORD=local-telemetry-api-mqtt
+```
+
+Run the OTA simulator against the device listener with `pnpm simulate:ota`. It
+signs in as the operator, creates a key per device in `.device-simulator/credentials`
+and requests a certificate for each.
+
 ## Secure MQTT With EMQX
 
-Mosquitto remains available as the simple local broker on `mqtt:1883` for legacy
-smoke checks. EMQX is the secure MQTT broker path and runs side-by-side on
+EMQX is an alternative broker kept for experiments and runs side-by-side on
 separate host ports by default:
 
 - plain MQTT: `localhost:${EMQX_MQTT_PORT:-1884}`
-- MQTT over TLS: `localhost:${EMQX_MQTT_TLS_PORT:-8883}`
+- MQTT over TLS: `localhost:${EMQX_MQTT_TLS_PORT:-8885}`
 - WebSocket: `localhost:${EMQX_WEBSOCKET_PORT:-8083}`
 - dashboard: `http://localhost:${EMQX_DASHBOARD_PORT:-18083}`
 
@@ -163,7 +190,7 @@ compatible with `DEVICE_HEARTBEAT_TOPIC=devices/{serialNumber}/heartbeat`.
 Authorized TLS publish:
 
 ```bash
-mosquitto_pub -h localhost -p 8883 \
+mosquitto_pub -h localhost -p 8885 \
   --cafile infra/emqx/certs/dev/ca.crt \
   -u device_SN123456 -P dev-device-SN123456-change-me \
   -t devices/SN123456/heartbeat \
@@ -173,7 +200,7 @@ mosquitto_pub -h localhost -p 8883 \
 Authorized TLS subscribe:
 
 ```bash
-mosquitto_sub -h localhost -p 8883 \
+mosquitto_sub -h localhost -p 8885 \
   --cafile infra/emqx/certs/dev/ca.crt \
   -u device_SN123456 -P dev-device-SN123456-change-me \
   -t devices/SN123456/heartbeat -v
@@ -182,7 +209,7 @@ mosquitto_sub -h localhost -p 8883 \
 Unauthorized publish check:
 
 ```bash
-mosquitto_pub -h localhost -p 8883 \
+mosquitto_pub -h localhost -p 8885 \
   --cafile infra/emqx/certs/dev/ca.crt \
   -u device_SN123456 -P dev-device-SN123456-change-me \
   -t devices/OTHER_DEVICE/heartbeat \
@@ -264,7 +291,7 @@ docker compose up -d emqx
 pnpm simulate:devices -- \
   --dry-run false \
   --serials SN123456 \
-  --broker-url ssl://localhost:8883 \
+  --broker-url ssl://localhost:8885 \
   --ca-file infra/emqx/certs/dev/ca.crt \
   --username-template device_{serialNumber} \
   --password-template dev-device-{serialNumber}-change-me \
@@ -284,7 +311,7 @@ variables include:
 DEVICE_SIMULATOR_COUNT=100
 DEVICE_SIMULATOR_SERIAL_PREFIX=SN-LOAD
 DEVICE_SIMULATOR_SERIALS=SN123456,SN654321
-DEVICE_SIMULATOR_BROKER_URL=ssl://localhost:8883
+DEVICE_SIMULATOR_BROKER_URL=ssl://localhost:8885
 DEVICE_SIMULATOR_CA_FILE=infra/emqx/certs/dev/ca.crt
 DEVICE_SIMULATOR_USERNAME_TEMPLATE=device_{serialNumber}
 DEVICE_SIMULATOR_PASSWORD_TEMPLATE=dev-device-{serialNumber}-change-me
@@ -407,7 +434,7 @@ docker compose ps
 docker compose exec postgres pg_isready -U dmp_user -d device_management
 docker compose exec redis redis-cli ping
 docker compose exec kafka kafka-topics.sh --bootstrap-server kafka:9092 --list
-docker compose exec mqtt mosquitto_pub -h localhost -p 1883 -t dmp/smoke -m ok
+docker compose exec mqtt sh -c 'mosquitto_pub -h localhost -p 1883 -u healthcheck -P "$MQTT_HEALTHCHECK_PASSWORD" -t dmp/healthcheck -m ok'
 docker compose exec emqx /opt/emqx/bin/emqx ctl status
 curl http://localhost:3100/ready
 curl http://localhost:9090/-/ready

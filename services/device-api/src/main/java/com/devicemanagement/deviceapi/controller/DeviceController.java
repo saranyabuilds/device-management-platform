@@ -46,8 +46,13 @@ public class DeviceController {
   }
 
   @PostMapping("/{serialNumber}/heartbeat")
-  @PreAuthorize("hasAuthority('DEVICE_WRITE')")
-  @Operation(summary = "Ingest device heartbeat", description = "Updates device last-seen and connectivity state")
+  @PreAuthorize("hasAuthority('DEVICE_WRITE') or @deviceAccess.isDevice(authentication, #serialNumber)")
+  @Operation(
+      summary = "Ingest device heartbeat",
+      description =
+          "Updates device last-seen and connectivity state. Called by the device itself, with a"
+              + " token signed by its certificate key (Authorization: Device <token>), or by a user"
+              + " with DEVICE_WRITE.")
   public DeviceHeartbeatResponse ingestHeartbeat(
       @PathVariable String serialNumber, @Valid @RequestBody DeviceHeartbeatRequest request) {
     log.info("Heartbeat ingestion request received for serialNumber={}", serialNumber);

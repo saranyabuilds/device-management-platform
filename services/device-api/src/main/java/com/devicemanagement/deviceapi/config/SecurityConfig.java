@@ -2,6 +2,9 @@ package com.devicemanagement.deviceapi.config;
 
 import com.nimbusds.jose.jwk.source.ImmutableSecret;
 import com.devicemanagement.deviceapi.exception.ErrorResponse;
+import com.devicemanagement.deviceapi.pki.DeviceCaProperties;
+import com.devicemanagement.deviceapi.pki.DeviceTokenAuthenticationFilter;
+import com.devicemanagement.deviceapi.pki.DeviceTokenVerifier;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletResponse;
 import java.nio.charset.StandardCharsets;
@@ -36,6 +39,8 @@ import org.springframework.security.oauth2.jwt.NimbusJwtEncoder;
 import org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator;
 import org.springframework.security.oauth2.core.OAuth2TokenValidator;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
+import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter;
+import org.springframework.security.web.AuthenticationEntryPoint;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
@@ -47,14 +52,27 @@ import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 @EnableConfigurationProperties({
   AuthProperties.class,
   DeviceRegistrationProperties.class,
-  DeviceHeartbeatProperties.class
+  DeviceHeartbeatProperties.class,
+  DeviceCaProperties.class
 })
 public class SecurityConfig {
 
   @Bean
   SecurityFilterChain securityFilterChain(
-      HttpSecurity http, ObjectMapper objectMapper, CorsConfigurationSource corsConfigurationSource)
+      HttpSecurity http,
+      ObjectMapper objectMapper,
+      CorsConfigurationSource corsConfigurationSource,
+      DeviceTokenVerifier deviceTokenVerifier)
       throws Exception {
+    AuthenticationEntryPoint unauthorized =
+        (request, response, exception) ->
+            writeSecurityError(
+                objectMapper,
+                response,
+                HttpServletResponse.SC_UNAUTHORIZED,
+                "UNAUTHORIZED",
+                "Authentication is required",
+                request.getRequestURI());
     return http.cors(cors -> cors.configurationSource(corsConfigurationSource))
         .csrf(AbstractHttpConfigurer::disable)
         .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
@@ -67,6 +85,9 @@ public class SecurityConfig {
                     .permitAll()
                     .requestMatchers("/actuator/health/**", "/actuator/info", "/actuator/prometheus")
                     .permitAll()
+                    // The device CA certificate is public: devices check the broker with it.
+                    .requestMatchers(HttpMethod.GET, "/api/v1/devices/ca")
+                    .permitAll()
                     .requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html")
                     .permitAll()
                     .requestMatchers(HttpMethod.OPTIONS, "/**")
@@ -75,18 +96,14 @@ public class SecurityConfig {
                     .authenticated())
         .oauth2ResourceServer(
             oauth2 -> oauth2.jwt(jwt -> jwt.jwtAuthenticationConverter(jwtAuthenticationConverter())))
+        // Devices sign their own requests with their certificate key ("Authorization: Device").
+        .addFilterBefore(
+            new DeviceTokenAuthenticationFilter(deviceTokenVerifier, unauthorized),
+            BearerTokenAuthenticationFilter.class)
         .exceptionHandling(
             exceptions ->
                 exceptions
-                    .authenticationEntryPoint(
-                        (request, response, exception) ->
-                            writeSecurityError(
-                                objectMapper,
-                                response,
-                                HttpServletResponse.SC_UNAUTHORIZED,
-                                "UNAUTHORIZED",
-                                "Authentication is required",
-                                request.getRequestURI()))
+                    .authenticationEntryPoint(unauthorized)
                     .accessDeniedHandler(
                         (request, response, exception) ->
                             writeSecurityError(

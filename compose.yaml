@@ -72,20 +72,32 @@ services:
     networks:
       - dmp-local
 
+  # Services sign in with passwords on 1883; devices connect on 8883 with a client certificate
+  # from device-api's CA (see infra/mosquitto). The broker waits until device-api has created the
+  # CA in services/device-api/data/device-ca (run device-api once, from source or with the apps
+  # profile).
   mqtt:
     image: eclipse-mosquitto:2.0
     container_name: dmp-mqtt
     restart: unless-stopped
+    entrypoint: ['/entrypoint.sh']
+    environment:
+      MQTT_FIRMWARE_API_PASSWORD: ${MQTT_FIRMWARE_API_PASSWORD:-local-firmware-api-mqtt}
+      MQTT_TELEMETRY_API_PASSWORD: ${MQTT_TELEMETRY_API_PASSWORD:-local-telemetry-api-mqtt}
+      MQTT_EXPORTER_PASSWORD: ${MQTT_EXPORTER_PASSWORD:-local-exporter-mqtt}
+      MQTT_HEALTHCHECK_PASSWORD: ${MQTT_HEALTHCHECK_PASSWORD:-local-healthcheck-mqtt}
     ports:
       - '${MQTT_PORT:-1883}:1883'
-      - '${MQTT_WEBSOCKET_PORT:-9001}:9001'
+      - '${MQTT_TLS_PORT:-8883}:8883'
     volumes:
-      - ./infra/mosquitto/config/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - ./infra/mosquitto/config:/mosquitto/config:ro
+      - ./infra/mosquitto/entrypoint.sh:/entrypoint.sh:ro
+      - ./services/device-api/data/device-ca/public:/mosquitto/ca:ro
       - mqtt_data:/mosquitto/data
-      - mqtt_log:/mosquitto/log
     healthcheck:
       test:
-        ['CMD-SHELL', 'mosquitto_pub -h localhost -p 1883 -t dmp/healthcheck -m ok >/dev/null 2>&1']
+        - CMD-SHELL
+        - mosquitto_pub -h localhost -p 1883 -u healthcheck -P "$$MQTT_HEALTHCHECK_PASSWORD" -t dmp/healthcheck -m ok >/dev/null 2>&1
       interval: 10s
       timeout: 5s
       retries: 10
@@ -127,7 +139,7 @@ services:
       EMQX_AUTHORIZATION__SOURCES__1__PATH: /opt/emqx/etc/acl/dev-acl.conf
     ports:
       - '${EMQX_MQTT_PORT:-1884}:1883'
-      - '${EMQX_MQTT_TLS_PORT:-8883}:8883'
+      - '${EMQX_MQTT_TLS_PORT:-8885}:8883'
       - '${EMQX_WEBSOCKET_PORT:-8083}:8083'
       - '${EMQX_DASHBOARD_PORT:-18083}:18083'
     volumes:
@@ -244,6 +256,8 @@ services:
     restart: unless-stopped
     environment:
       BROKER_ENDPOINT: tcp://mqtt:1883
+      MQTT_USER: exporter
+      MQTT_PASS: ${MQTT_EXPORTER_PASSWORD:-local-exporter-mqtt}
     ports:
       - '${MQTT_EXPORTER_PORT:-9234}:9234'
     depends_on:
@@ -266,7 +280,9 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-dmp_password}
       REDIS_URL: redis://redis:6379
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
-      MQTT_BROKER_URL: tcp://mqtt:1883
+      # Same folder as a device-api run from source, so the broker finds the CA either way.
+      DEVICE_CA_KEY_DIR: /var/lib/device-api/ca
+      DEVICE_CA_PUBLISH_DIR: /var/lib/device-api/ca/public
       TRACING_ENABLED: ${TRACING_ENABLED:-true}
       TRACING_SAMPLING_PROBABILITY: ${TRACING_SAMPLING_PROBABILITY:-1.0}
       OTEL_SERVICE_NAME: ${OTEL_SERVICE_NAME:-device-api}
@@ -277,14 +293,14 @@ services:
       OTEL_RESOURCE_ATTRIBUTES: ${OTEL_RESOURCE_ATTRIBUTES:-deployment.environment=local}
     ports:
       - '${DEVICE_API_PORT:-8080}:8080'
+    volumes:
+      - ./services/device-api/data/device-ca:/var/lib/device-api/ca
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
       kafka:
-        condition: service_healthy
-      mqtt:
         condition: service_healthy
       jaeger:
         condition: service_started
@@ -321,8 +337,6 @@ volumes:
     name: dmp-kafka-data
   mqtt_data:
     name: dmp-mqtt-data
-  mqtt_log:
-    name: dmp-mqtt-log
   emqx_data:
     name: dmp-emqx-data
   emqx_log:
