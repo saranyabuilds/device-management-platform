@@ -43,9 +43,7 @@ export interface SimulatorConfig {
   mqtt: MqttConfig;
 }
 
-type ConfigInput = Partial<
-  Omit<SimulatorConfig, 'mqtt' | 'startedAt'> & Partial<MqttConfig>
->;
+type ConfigInput = Partial<Omit<SimulatorConfig, 'mqtt' | 'startedAt'> & Partial<MqttConfig>>;
 
 const defaults: SimulatorConfig = {
   count: 1,
@@ -88,7 +86,10 @@ const failureModes = new Set<FailureMode>([
   'update-failure',
 ]);
 
-export function parseSimulatorConfig(argv: string[], env: NodeJS.ProcessEnv = process.env): SimulatorConfig {
+export function parseSimulatorConfig(
+  argv: string[],
+  env: NodeJS.ProcessEnv = process.env,
+): SimulatorConfig {
   const cli = parseArgs(argv);
   const fileConfig = cli.config ? readConfigFile(cli.config) : {};
   const merged = {
@@ -109,14 +110,31 @@ export function parseSimulatorConfig(argv: string[], env: NodeJS.ProcessEnv = pr
     firmwareVersion: stringValue(merged.firmwareVersion, defaults.firmwareVersion),
     model: stringValue(merged.model, defaults.model),
     tenantId: stringValue(merged.tenantId, defaults.tenantId),
-    heartbeatIntervalMs: durationValue(merged.heartbeatIntervalMs, defaults.heartbeatIntervalMs, 'heartbeatIntervalMs'),
-    telemetryIntervalMs: durationValue(merged.telemetryIntervalMs, defaults.telemetryIntervalMs, 'telemetryIntervalMs'),
+    heartbeatIntervalMs: durationValue(
+      merged.heartbeatIntervalMs,
+      defaults.heartbeatIntervalMs,
+      'heartbeatIntervalMs',
+    ),
+    telemetryIntervalMs: durationValue(
+      merged.telemetryIntervalMs,
+      defaults.telemetryIntervalMs,
+      'telemetryIntervalMs',
+    ),
     durationMs: durationValue(merged.durationMs, defaults.durationMs, 'durationMs'),
     failureMode,
     dryRun: booleanValue(merged.dryRun, defaults.dryRun),
-    heartbeatTopicTemplate: stringValue(merged.heartbeatTopicTemplate, defaults.heartbeatTopicTemplate),
-    telemetryTopicTemplate: stringValue(merged.telemetryTopicTemplate, defaults.telemetryTopicTemplate),
-    commandsTopicTemplate: stringValue(merged.commandsTopicTemplate, defaults.commandsTopicTemplate),
+    heartbeatTopicTemplate: stringValue(
+      merged.heartbeatTopicTemplate,
+      defaults.heartbeatTopicTemplate,
+    ),
+    telemetryTopicTemplate: stringValue(
+      merged.telemetryTopicTemplate,
+      defaults.telemetryTopicTemplate,
+    ),
+    commandsTopicTemplate: stringValue(
+      merged.commandsTopicTemplate,
+      defaults.commandsTopicTemplate,
+    ),
     updatesTopicTemplate: stringValue(merged.updatesTopicTemplate, defaults.updatesTopicTemplate),
     startedAt: new Date(),
     mqtt: {
@@ -126,8 +144,16 @@ export function parseSimulatorConfig(argv: string[], env: NodeJS.ProcessEnv = pr
       passwordTemplate: stringValue(merged.passwordTemplate, defaults.mqtt.passwordTemplate),
       clientIdTemplate: stringValue(merged.clientIdTemplate, defaults.mqtt.clientIdTemplate),
       cleanStart: booleanValue(merged.cleanStart, defaults.mqtt.cleanStart),
-      keepAliveSeconds: positiveInteger(merged.keepAliveSeconds, defaults.mqtt.keepAliveSeconds, 'keepAliveSeconds'),
-      connectTimeoutMs: durationValue(merged.connectTimeoutMs, defaults.mqtt.connectTimeoutMs, 'connectTimeoutMs'),
+      keepAliveSeconds: positiveInteger(
+        merged.keepAliveSeconds,
+        defaults.mqtt.keepAliveSeconds,
+        'keepAliveSeconds',
+      ),
+      connectTimeoutMs: durationValue(
+        merged.connectTimeoutMs,
+        defaults.mqtt.connectTimeoutMs,
+        'connectTimeoutMs',
+      ),
     },
   };
 }
@@ -158,7 +184,10 @@ function parseArgs(argv: string[]): ConfigInput & { config?: string } {
         parsed[key] = Number(value);
         break;
       case 'serials':
-        parsed.serials = value.split(',').map((serial) => serial.trim()).filter(Boolean);
+        parsed.serials = value
+          .split(',')
+          .map((serial) => serial.trim())
+          .filter(Boolean);
         break;
       case 'dryRun':
       case 'cleanStart':
@@ -203,7 +232,9 @@ function envConfig(env: NodeJS.ProcessEnv): ConfigInput {
   return {
     count: numberFromEnv(env.DEVICE_SIMULATOR_COUNT),
     serialPrefix: env.DEVICE_SIMULATOR_SERIAL_PREFIX,
-    serials: env.DEVICE_SIMULATOR_SERIALS?.split(',').map((serial) => serial.trim()).filter(Boolean),
+    serials: env.DEVICE_SIMULATOR_SERIALS?.split(',')
+      .map((serial) => serial.trim())
+      .filter(Boolean),
     brokerUrl: env.DEVICE_SIMULATOR_BROKER_URL ?? env.MQTT_SECURE_BROKER_URL,
     caFile: env.DEVICE_SIMULATOR_CA_FILE,
     usernameTemplate: env.DEVICE_SIMULATOR_USERNAME_TEMPLATE,
@@ -226,8 +257,12 @@ function readConfigFile(path: string): ConfigInput {
   return JSON.parse(readFileSync(absolutePath, 'utf8')) as ConfigInput;
 }
 
-function kebabToCamel(value: string): keyof ConfigInput | 'config' | 'heartbeatInterval' | 'telemetryInterval' | 'duration' {
-  return value.replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase()) as keyof ConfigInput;
+function kebabToCamel(
+  value: string,
+): keyof ConfigInput | 'config' | 'heartbeatInterval' | 'telemetryInterval' | 'duration' {
+  return value.replace(/-([a-z])/g, (_, letter: string) =>
+    letter.toUpperCase(),
+  ) as keyof ConfigInput;
 }
 
 function positiveInteger(value: unknown, fallback: number, name: string): number {

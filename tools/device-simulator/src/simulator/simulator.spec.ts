@@ -36,7 +36,10 @@ describe('runSimulation', () => {
         throw new Error('not authorized');
       },
     };
-    const config = parseSimulatorConfig(['--dry-run', 'false', '--failure-mode', 'rejected-auth'], {});
+    const config = parseSimulatorConfig(
+      ['--dry-run', 'false', '--failure-mode', 'rejected-auth'],
+      {},
+    );
 
     const result = await runSimulation(config, publisher);
 

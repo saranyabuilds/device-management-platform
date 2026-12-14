@@ -52,28 +52,28 @@ docker compose down -v
 
 ## Service Ports
 
-| Service              | Container DNS       | Local URL                                     |
-| -------------------- | ------------------- | --------------------------------------------- |
-| PostgreSQL           | `postgres:5432`     | `localhost:${POSTGRES_PORT:-5432}`            |
-| Redis                | `redis:6379`        | `localhost:${REDIS_PORT:-6379}`               |
-| Kafka internal       | `kafka:9092`        | internal Compose network only                 |
-| Kafka external       | n/a                 | `localhost:${KAFKA_PORT:-9094}`               |
-| MQTT                 | `mqtt:1883`         | `localhost:${MQTT_PORT:-1883}`                |
-| MQTT WebSocket       | `mqtt:9001`         | `localhost:${MQTT_WEBSOCKET_PORT:-9001}`      |
-| EMQX MQTT            | `emqx:1883`         | `localhost:${EMQX_MQTT_PORT:-1884}`           |
-| EMQX MQTT TLS        | `emqx:8883`         | `localhost:${EMQX_MQTT_TLS_PORT:-8883}`       |
-| EMQX WebSocket       | `emqx:8083`         | `localhost:${EMQX_WEBSOCKET_PORT:-8083}`      |
-| EMQX Dashboard       | `emqx:18083`        | `http://localhost:${EMQX_DASHBOARD_PORT:-18083}` |
-| Loki                 | `loki:3100`         | `http://localhost:${LOKI_PORT:-3100}`         |
-| Prometheus           | `prometheus:9090`   | `http://localhost:${PROMETHEUS_PORT:-9090}`   |
-| Jaeger UI            | `jaeger:16686`      | `http://localhost:${JAEGER_UI_PORT:-16686}`   |
-| OTLP gRPC            | `jaeger:4317`       | `localhost:${OTEL_GRPC_PORT:-4317}`           |
-| OTLP HTTP            | `jaeger:4318`       | `http://localhost:${OTEL_HTTP_PORT:-4318}`    |
-| Kafka exporter       | `kafka-exporter:9308` | `http://localhost:${KAFKA_EXPORTER_PORT:-9308}` |
-| MQTT exporter        | `mqtt-exporter:9234` | `http://localhost:${MQTT_EXPORTER_PORT:-9234}` |
-| Grafana              | `grafana:3000`      | `http://localhost:${GRAFANA_PORT:-3000}`      |
-| Device API profile   | `device-api:8080`   | `http://localhost:${DEVICE_API_PORT:-8080}`   |
-| Admin Portal profile | `admin-portal:8080` | `http://localhost:${ADMIN_PORTAL_PORT:-4200}` |
+| Service              | Container DNS         | Local URL                                        |
+| -------------------- | --------------------- | ------------------------------------------------ |
+| PostgreSQL           | `postgres:5432`       | `localhost:${POSTGRES_PORT:-5432}`               |
+| Redis                | `redis:6379`          | `localhost:${REDIS_PORT:-6379}`                  |
+| Kafka internal       | `kafka:9092`          | internal Compose network only                    |
+| Kafka external       | n/a                   | `localhost:${KAFKA_PORT:-9094}`                  |
+| MQTT                 | `mqtt:1883`           | `localhost:${MQTT_PORT:-1883}`                   |
+| MQTT WebSocket       | `mqtt:9001`           | `localhost:${MQTT_WEBSOCKET_PORT:-9001}`         |
+| EMQX MQTT            | `emqx:1883`           | `localhost:${EMQX_MQTT_PORT:-1884}`              |
+| EMQX MQTT TLS        | `emqx:8883`           | `localhost:${EMQX_MQTT_TLS_PORT:-8883}`          |
+| EMQX WebSocket       | `emqx:8083`           | `localhost:${EMQX_WEBSOCKET_PORT:-8083}`         |
+| EMQX Dashboard       | `emqx:18083`          | `http://localhost:${EMQX_DASHBOARD_PORT:-18083}` |
+| Loki                 | `loki:3100`           | `http://localhost:${LOKI_PORT:-3100}`            |
+| Prometheus           | `prometheus:9090`     | `http://localhost:${PROMETHEUS_PORT:-9090}`      |
+| Jaeger UI            | `jaeger:16686`        | `http://localhost:${JAEGER_UI_PORT:-16686}`      |
+| OTLP gRPC            | `jaeger:4317`         | `localhost:${OTEL_GRPC_PORT:-4317}`              |
+| OTLP HTTP            | `jaeger:4318`         | `http://localhost:${OTEL_HTTP_PORT:-4318}`       |
+| Kafka exporter       | `kafka-exporter:9308` | `http://localhost:${KAFKA_EXPORTER_PORT:-9308}`  |
+| MQTT exporter        | `mqtt-exporter:9234`  | `http://localhost:${MQTT_EXPORTER_PORT:-9234}`   |
+| Grafana              | `grafana:3000`        | `http://localhost:${GRAFANA_PORT:-3000}`         |
+| Device API profile   | `device-api:8080`     | `http://localhost:${DEVICE_API_PORT:-8080}`      |
+| Admin Portal profile | `admin-portal:8080`   | `http://localhost:${ADMIN_PORTAL_PORT:-4200}`    |
 
 ## Connection Strings
 
@@ -136,8 +136,8 @@ EMQX_DASHBOARD_PASSWORD=public-emqx-local-admin-change-me
 Anonymous MQTT access is disabled for EMQX. Local development authentication is
 bootstrapped from `infra/emqx/auth/dev-users.csv`:
 
-| Device | Username | Password |
-| ------ | -------- | -------- |
+| Device     | Username          | Password                        |
+| ---------- | ----------------- | ------------------------------- |
 | `SN123456` | `device_SN123456` | `dev-device-SN123456-change-me` |
 | `SN654321` | `device_SN654321` | `dev-device-SN654321-change-me` |
 

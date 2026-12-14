@@ -49,9 +49,7 @@ describe('authGuard', () => {
     authService.hasPermission.mockReturnValue(true);
     const route = { data: { permission: 'ROLE_MANAGE' } } as unknown as ActivatedRouteSnapshot;
 
-    const result = TestBed.runInInjectionContext(() =>
-      authGuard(route, {} as RouterStateSnapshot),
-    );
+    const result = TestBed.runInInjectionContext(() => authGuard(route, {} as RouterStateSnapshot));
 
     expect(result).toBe(true);
     expect(authService.hasPermission).toHaveBeenCalledWith('ROLE_MANAGE');
@@ -63,9 +61,7 @@ describe('authGuard', () => {
     const router = TestBed.inject(Router);
     const route = { data: { permission: 'ROLE_MANAGE' } } as unknown as ActivatedRouteSnapshot;
 
-    const result = TestBed.runInInjectionContext(() =>
-      authGuard(route, {} as RouterStateSnapshot),
-    );
+    const result = TestBed.runInInjectionContext(() => authGuard(route, {} as RouterStateSnapshot));
 
     expect(router.serializeUrl(result as ReturnType<Router['createUrlTree']>)).toBe('/dashboard');
   });

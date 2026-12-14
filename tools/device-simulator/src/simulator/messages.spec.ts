@@ -14,7 +14,10 @@ describe('device simulator messages', () => {
   it('uses explicit serial numbers when provided', () => {
     const config = parseSimulatorConfig(['--serials', 'SN123456,SN654321'], {});
 
-    expect(createVirtualDevices(config).map((device) => device.serialNumber)).toEqual(['SN123456', 'SN654321']);
+    expect(createVirtualDevices(config).map((device) => device.serialNumber)).toEqual([
+      'SN123456',
+      'SN654321',
+    ]);
   });
 
   it('expands topic templates by serial number and tenant', () => {
@@ -27,7 +30,10 @@ describe('device simulator messages', () => {
   });
 
   it('generates heartbeat telemetry and update messages', () => {
-    const config = parseSimulatorConfig(['--duration', '60s', '--heartbeat-interval', '30s', '--telemetry-interval', '60s'], {});
+    const config = parseSimulatorConfig(
+      ['--duration', '60s', '--heartbeat-interval', '30s', '--telemetry-interval', '60s'],
+      {},
+    );
 
     const messages = createSimulationMessages(config);
 
@@ -40,17 +46,26 @@ describe('device simulator messages', () => {
   it('simulates invalid heartbeat payloads', () => {
     const config = parseSimulatorConfig(['--failure-mode', 'invalid-payload'], {});
 
-    const heartbeat = createSimulationMessages(config).find((message) => message.kind === 'heartbeat');
+    const heartbeat = createSimulationMessages(config).find(
+      (message) => message.kind === 'heartbeat',
+    );
 
     expect(heartbeat?.payload).not.toHaveProperty('timestamp');
   });
 
   it('simulates telemetry bursts', () => {
     const normal = parseSimulatorConfig(['--duration', '60s', '--telemetry-interval', '60s'], {});
-    const burst = parseSimulatorConfig(['--duration', '60s', '--telemetry-interval', '60s', '--failure-mode', 'telemetry-burst'], {});
+    const burst = parseSimulatorConfig(
+      ['--duration', '60s', '--telemetry-interval', '60s', '--failure-mode', 'telemetry-burst'],
+      {},
+    );
 
-    const normalTelemetry = createSimulationMessages(normal).filter((message) => message.kind === 'telemetry');
-    const burstTelemetry = createSimulationMessages(burst).filter((message) => message.kind === 'telemetry');
+    const normalTelemetry = createSimulationMessages(normal).filter(
+      (message) => message.kind === 'telemetry',
+    );
+    const burstTelemetry = createSimulationMessages(burst).filter(
+      (message) => message.kind === 'telemetry',
+    );
 
     expect(burstTelemetry.length).toBeGreaterThan(normalTelemetry.length);
   });

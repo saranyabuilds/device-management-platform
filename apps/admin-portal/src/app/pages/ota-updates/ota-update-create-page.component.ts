@@ -1,5 +1,4 @@
 import { HttpErrorResponse } from '@angular/common/http';
-import { NgForOf, NgIf } from '@angular/common';
 import { ChangeDetectorRef, Component, inject, OnInit } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
@@ -29,7 +28,7 @@ interface FirmwareOption {
 }
 
 @Component({
-  imports: [FormsModule, MaterialModule, NgIf, NgForOf, PageHeaderComponent],
+  imports: [FormsModule, MaterialModule, PageHeaderComponent],
   selector: 'app-ota-update-create-page',
   template: `
     <app-page-header
@@ -69,16 +68,17 @@ interface FirmwareOption {
                 (selectionChange)="onFirmwareSelected()"
                 required
               >
-                <mat-option *ngFor="let fw of approvedFirmware" [value]="fw.id">
-                  {{ fw.modelId }} · v{{ fw.version }}
-                </mat-option>
+                @for (fw of approvedFirmware; track fw.id) {
+                  <mat-option [value]="fw.id"> {{ fw.modelId }} · v{{ fw.version }} </mat-option>
+                }
               </mat-select>
-              <mat-hint *ngIf="approvedFirmware.length"
-                >Only approved firmware can be deployed</mat-hint
-              >
-              <mat-hint *ngIf="!approvedFirmware.length && firmwareLoaded" class="warn-text">
-                No approved firmware yet. Upload and approve one on the Firmware page.
-              </mat-hint>
+              @if (approvedFirmware.length) {
+                <mat-hint>Only approved firmware can be deployed</mat-hint>
+              } @else if (firmwareLoaded) {
+                <mat-hint class="warn-text">
+                  No approved firmware yet. Upload and approve one on the Firmware page.
+                </mat-hint>
+              }
             </mat-form-field>
 
             <mat-form-field appearance="outline" class="full-width">
@@ -128,17 +128,17 @@ interface FirmwareOption {
             <mat-form-field appearance="outline">
               <mat-label>Match devices by</mat-label>
               <mat-select name="ruleType" [(ngModel)]="newRule.ruleType">
-                <mat-option *ngFor="let type of ruleTypes" [value]="type.value">
-                  {{ type.label }}
-                </mat-option>
+                @for (type of ruleTypes; track type.value) {
+                  <mat-option [value]="type.value">{{ type.label }}</mat-option>
+                }
               </mat-select>
             </mat-form-field>
             <mat-form-field appearance="outline">
               <mat-label>Condition</mat-label>
               <mat-select name="operator" [(ngModel)]="newRule.operator">
-                <mat-option *ngFor="let op of operators" [value]="op.value">
-                  {{ op.label }}
-                </mat-option>
+                @for (op of operators; track op.value) {
+                  <mat-option [value]="op.value">{{ op.label }}</mat-option>
+                }
               </mat-select>
             </mat-form-field>
             <mat-form-field appearance="outline">
@@ -160,36 +160,39 @@ interface FirmwareOption {
             </div>
           </div>
 
-          <table class="detail-table" *ngIf="campaign.targetRules.length > 0">
-            <thead>
-              <tr>
-                <th>Match devices by</th>
-                <th>Condition</th>
-                <th>Value</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr *ngFor="let rule of campaign.targetRules; let i = index">
-                <td>{{ labelFor(ruleTypes, rule.ruleType) }}</td>
-                <td>{{ labelFor(operators, rule.operator) }}</td>
-                <td>{{ rule.value }}</td>
-                <td>
-                  <button
-                    mat-icon-button
-                    type="button"
-                    (click)="removeRule(i)"
-                    aria-label="Remove rule"
-                  >
-                    <mat-icon>delete</mat-icon>
-                  </button>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-          <p class="empty-hint" *ngIf="!campaign.targetRules.length">
-            No rules yet. Add at least one rule.
-          </p>
+          @if (campaign.targetRules.length > 0) {
+            <table class="detail-table">
+              <thead>
+                <tr>
+                  <th>Match devices by</th>
+                  <th>Condition</th>
+                  <th>Value</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (rule of campaign.targetRules; track $index; let i = $index) {
+                  <tr>
+                    <td>{{ labelFor(ruleTypes, rule.ruleType) }}</td>
+                    <td>{{ labelFor(operators, rule.operator) }}</td>
+                    <td>{{ rule.value }}</td>
+                    <td>
+                      <button
+                        mat-icon-button
+                        type="button"
+                        (click)="removeRule(i)"
+                        aria-label="Remove rule"
+                      >
+                        <mat-icon>delete</mat-icon>
+                      </button>
+                    </td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          } @else {
+            <p class="empty-hint">No rules yet. Add at least one rule.</p>
+          }
         </section>
 
         <mat-divider></mat-divider>
@@ -225,9 +228,9 @@ interface FirmwareOption {
             <mat-form-field appearance="outline">
               <mat-label>Before the next stage</mat-label>
               <mat-select name="pauseCondition" [(ngModel)]="newStage.pauseCondition">
-                <mat-option *ngFor="let cond of pauseConditions" [value]="cond.value">
-                  {{ cond.label }}
-                </mat-option>
+                @for (cond of pauseConditions; track cond.value) {
+                  <mat-option [value]="cond.value">{{ cond.label }}</mat-option>
+                }
               </mat-select>
             </mat-form-field>
             <div class="button-row">
@@ -244,38 +247,41 @@ interface FirmwareOption {
             </div>
           </div>
 
-          <table class="detail-table" *ngIf="campaign.stages.length > 0">
-            <thead>
-              <tr>
-                <th>#</th>
-                <th>Stage name</th>
-                <th>Devices</th>
-                <th>Before the next stage</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr *ngFor="let stage of campaign.stages; let i = index">
-                <td>{{ stage.stageNumber }}</td>
-                <td>{{ stage.stageName }}</td>
-                <td>{{ stage.devicePercentage }}%</td>
-                <td>{{ labelFor(pauseConditions, stage.pauseCondition) }}</td>
-                <td>
-                  <button
-                    mat-icon-button
-                    type="button"
-                    (click)="removeStage(i)"
-                    aria-label="Remove stage"
-                  >
-                    <mat-icon>delete</mat-icon>
-                  </button>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-          <p class="empty-hint" *ngIf="!campaign.stages.length">
-            No stages yet. Add at least one stage.
-          </p>
+          @if (campaign.stages.length > 0) {
+            <table class="detail-table">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>Stage name</th>
+                  <th>Devices</th>
+                  <th>Before the next stage</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (stage of campaign.stages; track $index; let i = $index) {
+                  <tr>
+                    <td>{{ stage.stageNumber }}</td>
+                    <td>{{ stage.stageName }}</td>
+                    <td>{{ stage.devicePercentage }}%</td>
+                    <td>{{ labelFor(pauseConditions, stage.pauseCondition) }}</td>
+                    <td>
+                      <button
+                        mat-icon-button
+                        type="button"
+                        (click)="removeStage(i)"
+                        aria-label="Remove stage"
+                      >
+                        <mat-icon>delete</mat-icon>
+                      </button>
+                    </td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          } @else {
+            <p class="empty-hint">No stages yet. Add at least one stage.</p>
+          }
         </section>
 
         <mat-divider></mat-divider>
@@ -346,16 +352,18 @@ interface FirmwareOption {
           </div>
         </section>
 
-        <p class="error-text" *ngIf="errorMessage">{{ errorMessage }}</p>
+        @if (errorMessage) {
+          <p class="error-text">{{ errorMessage }}</p>
+        }
 
         <div class="action-row">
           <button mat-flat-button color="primary" type="submit" [disabled]="!canSubmit()">
             {{ submitting ? 'Creating…' : 'Create campaign' }}
           </button>
           <button mat-button type="button" (click)="cancel()">Cancel</button>
-          <span class="field-help" *ngIf="!canSubmit() && !submitting">
-            Complete: {{ missingItems().join(', ') }}
-          </span>
+          @if (!canSubmit() && !submitting) {
+            <span class="field-help"> Complete: {{ missingItems().join(', ') }} </span>
+          }
         </div>
       </form>
     </section>
@@ -469,11 +477,8 @@ export class OtaUpdateCreatePageComponent implements OnInit {
   errorMessage = '';
   // The portal runs without Zone.js: after async updates, tell Angular to re-render.
   private cdr = inject(ChangeDetectorRef);
-
-  constructor(
-    private api: ApiService,
-    private router: Router,
-  ) {}
+  private api = inject(ApiService);
+  private router = inject(Router);
 
   ngOnInit(): void {
     this.api.getFirmwareCatalog<FirmwareOption[]>().subscribe({

@@ -72,6 +72,7 @@ file=<binary-firmware-file>
 ```
 
 **Response:**
+
 ```json
 {
   "id": "fw-550e8400-e29b-41d4-a716-446655440000",
@@ -126,6 +127,7 @@ Authorization: Bearer <token>
 ```
 
 **Response:**
+
 ```json
 {
   "url": "https://s3.amazonaws.com/firmware-artifacts/...",
@@ -141,6 +143,7 @@ GET /api/v1/firmware/{firmware-id}/verify
 ```
 
 **Response:**
+
 ```json
 {
   "isValid": true
@@ -169,6 +172,7 @@ The firmware system enforces semantic versioning (MAJOR.MINOR.PATCH):
 - **Invalid:** `1.0`, `2`, `1.0.0-beta`, `v1.0.0`
 
 Features:
+
 - Prevents duplicate versions for the same model
 - Automatically determines latest version by semantic comparison
 - Supports version history and rollback capability
@@ -176,22 +180,27 @@ Features:
 ## Security Features
 
 ### Checksum Verification
+
 - SHA-256 hashing of all firmware files
 - Automatic verification before device download
 - Detection of file corruption or tampering
 
 ### Digital Signatures
+
 - RSA-2048 signing of firmware artifacts
 - Public key ID tracking for key rotation
 - Signature verification on integrity check
 
 ### Presigned URLs
+
 - Time-bound download links (default: 1 hour)
 - No long-lived credentials exposed to devices
 - Automatic expiration and access revocation
 
 ### Audit Logging
+
 Tracked operations:
+
 - `UPLOAD` - Firmware artifact uploaded
 - `APPROVE` - Firmware approved for release
 - `DOWNLOAD` - Presigned URL generated
@@ -315,34 +324,34 @@ spec:
         app: firmware-api
     spec:
       containers:
-      - name: firmware-api
-        image: firmware-api:latest
-        ports:
-        - containerPort: 3000
-        env:
-        - name: AWS_REGION
-          value: us-east-1
-        - name: FIRMWARE_S3_BUCKET
-          valueFrom:
-            configMapKeyRef:
-              name: firmware-config
-              key: s3-bucket
-        - name: AWS_ACCESS_KEY_ID
-          valueFrom:
-            secretKeyRef:
-              name: aws-credentials
-              key: access-key
-        - name: AWS_SECRET_ACCESS_KEY
-          valueFrom:
-            secretKeyRef:
-              name: aws-credentials
-              key: secret-key
-        livenessProbe:
-          httpGet:
-            path: /health
-            port: 3000
-          initialDelaySeconds: 30
-          periodSeconds: 10
+        - name: firmware-api
+          image: firmware-api:latest
+          ports:
+            - containerPort: 3000
+          env:
+            - name: AWS_REGION
+              value: us-east-1
+            - name: FIRMWARE_S3_BUCKET
+              valueFrom:
+                configMapKeyRef:
+                  name: firmware-config
+                  key: s3-bucket
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: aws-credentials
+                  key: access-key
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: aws-credentials
+                  key: secret-key
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 3000
+            initialDelaySeconds: 30
+            periodSeconds: 10
 ```
 
 ## Monitoring

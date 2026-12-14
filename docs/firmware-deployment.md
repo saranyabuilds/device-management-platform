@@ -79,6 +79,7 @@ docker exec firmware-redis redis-cli monitor
 ## Troubleshooting
 
 ### MinIO Connection Issues
+
 ```bash
 # Check MinIO is running
 docker exec firmware-minio mc admin info local
@@ -88,6 +89,7 @@ docker exec firmware-minio-init /bin/sh -c "mc rm -r --force local/firmware-arti
 ```
 
 ### Database Connection Issues
+
 ```bash
 # Check PostgreSQL is accepting connections
 docker exec firmware-postgres pg_isready -U firmware
@@ -101,6 +103,7 @@ docker exec firmware-postgres createdb -U firmware firmware_db
 ```
 
 ### API Startup Issues
+
 ```bash
 # Check environment variables
 docker exec firmware-api env | grep FIRMWARE
@@ -115,6 +118,7 @@ docker-compose -f docker-compose.firmware.yml restart firmware-api
 ## Production Deployment
 
 ### 1. Generate Real RSA Keys
+
 ```bash
 openssl genrsa -out prod-private-key.pem 4096
 openssl rsa -in prod-private-key.pem -pubout -out prod-public-key.pem
@@ -122,6 +126,7 @@ openssl rsa -in prod-private-key.pem -pubout -out prod-public-key.pem
 ```
 
 ### 2. Configure Environment
+
 ```bash
 # Production .env file
 AWS_REGION=us-east-1
@@ -140,6 +145,7 @@ FIRMWARE_SIGNING_PUBLIC_KEY_ID=prod-key-2026-06
 ```
 
 ### 3. Deploy with Kubernetes
+
 ```bash
 # Apply manifests
 kubectl apply -f deploy/k8s/firmware-api/
@@ -155,21 +161,25 @@ kubectl logs -f deployment/firmware-api -c firmware-api
 ## Scaling Considerations
 
 ### Horizontal Scaling
+
 - Firmware API is stateless - scale with multiple replicas
 - Use load balancer (nginx, HAProxy, cloud LB)
 - Ensure all replicas have same signing keys
 
 ### Database Scaling
+
 - PostgreSQL read replicas for queries
 - Connection pooling (PgBouncer)
 - Migration to managed service (RDS, CloudSQL)
 
 ### S3 Scaling
+
 - S3 auto-scales transparently
 - Enable CloudFront CDN for downloads
 - Consider S3 Transfer Acceleration
 
 ### Caching
+
 - Redis cache for firmware metadata
 - Cache latest version per model
 - Cache invalidation on approval
@@ -177,6 +187,7 @@ kubectl logs -f deployment/firmware-api -c firmware-api
 ## Maintenance Tasks
 
 ### Regular Backups
+
 ```bash
 # Backup database
 pg_dump -h db.example.com -U firmware firmware_db > backup.sql
@@ -186,6 +197,7 @@ aws s3 sync s3://firmware-artifacts s3://firmware-artifacts-backup
 ```
 
 ### Key Rotation
+
 ```bash
 # Generate new RSA key pair
 openssl genrsa -out new-prod-private-key.pem 4096
@@ -199,6 +211,7 @@ openssl rsa -in new-prod-private-key.pem -pubout -out new-prod-public-key.pem
 ```
 
 ### Cleanup Old Firmware
+
 ```bash
 # Archive firmware older than 1 year
 aws s3 sync s3://firmware-artifacts s3://firmware-artifacts-archive \

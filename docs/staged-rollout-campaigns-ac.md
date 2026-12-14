@@ -12,6 +12,7 @@
 This feature enables operations engineers to safely deploy firmware updates to IoT devices using a phased, controlled approach. Instead of pushing updates to all devices simultaneously, campaigns allow staged rollout with device targeting, pause/resume capabilities, and automatic retry mechanisms.
 
 ### Business Value
+
 - **Risk Mitigation**: Detect issues before rolling out to all devices
 - **Safety**: Pause and investigate if problems detected
 - **Efficiency**: Automatically retry failed devices
@@ -19,6 +20,7 @@ This feature enables operations engineers to safely deploy firmware updates to I
 - **Observability**: Real-time monitoring of deployment progress
 
 ### Integration Points
+
 - **Firmware Management**: Uses existing firmware artifacts from `firmware-api`
 - **Device Registry**: Targets devices via model, location, version criteria
 - **Notification Service**: Sends OTA update notifications via MQTT
@@ -30,11 +32,13 @@ This feature enables operations engineers to safely deploy firmware updates to I
 ## Task 1: Campaign Creation UI
 
 ### Description
+
 Operations engineers need a web interface to define and launch rollout campaigns without writing code.
 
 ### Acceptance Criteria
 
 #### AC 1.1: Campaign Creation Form
+
 - **Given** an operations engineer is on the Campaigns page
 - **When** they click "Create Campaign"
 - **Then** a form displays with the following fields:
@@ -50,6 +54,7 @@ Operations engineers need a web interface to define and launch rollout campaigns
   - **Retry Attempts** (optional, number, range 1-5, default 3, enabled only if auto-retry checked)
 
 #### AC 1.2: Campaign Preview
+
 - **Given** a user has filled in the campaign form
 - **When** they click "Preview Campaign"
 - **Then** a modal shows:
@@ -60,6 +65,7 @@ Operations engineers need a web interface to define and launch rollout campaigns
   - Staged breakdown visualization
 
 #### AC 1.3: Form Validation
+
 - **Given** a user submits the campaign form
 - **When** any required field is empty
 - **Then** validation errors display inline with specific messages:
@@ -70,6 +76,7 @@ Operations engineers need a web interface to define and launch rollout campaigns
   - "Rollout duration must be between 1 hour and 30 days"
 
 #### AC 1.4: Campaign Confirmation
+
 - **Given** all form validation passes
 - **When** user clicks "Create Campaign"
 - **Then**:
@@ -80,6 +87,7 @@ Operations engineers need a web interface to define and launch rollout campaigns
   - Success toast notification appears
 
 #### AC 1.5: Campaign Listing
+
 - **Given** a user views the Campaigns page
 - **Then** a table displays all campaigns with columns:
   - Campaign Name (clickable, leads to detail page)
@@ -97,6 +105,7 @@ Operations engineers need a web interface to define and launch rollout campaigns
 - **And** sorting by: Name, Status, Start Time, Progress, Success Rate
 
 #### AC 1.6: Campaign Detail View
+
 - **Given** a user clicks on a campaign
 - **When** detail view opens
 - **Then** displays:
@@ -114,6 +123,7 @@ Operations engineers need a web interface to define and launch rollout campaigns
     - CANCELLED: View Report, Delete
 
 #### AC 1.7: Edit Campaign (Draft Only)
+
 - **Given** a campaign is in DRAFT status
 - **When** user clicks "Edit"
 - **Then**:
@@ -123,6 +133,7 @@ Operations engineers need a web interface to define and launch rollout campaigns
   - Edit timestamp and user are recorded
 
 #### AC 1.8: Campaign Schedule
+
 - **Given** a campaign is in DRAFT status
 - **When** user clicks "Schedule"
 - **Then**:
@@ -136,12 +147,15 @@ Operations engineers need a web interface to define and launch rollout campaigns
 ## Task 2: Device Targeting Rules
 
 ### Description
+
 Define sophisticated targeting rules to select which devices receive updates in each rollout stage.
 
 ### Acceptance Criteria
 
 #### AC 2.1: Targeting Rule Types
+
 Campaigns support the following rule types (must support combinations):
+
 1. **Device Model** - Exact model match (e.g., "model-x1")
 2. **Firmware Version** - Current firmware version (e.g., "< 1.0.0", "= 0.5.0")
 3. **Location** - Geographic region/facility (e.g., "region:us-west", "location:warehouse-1")
@@ -150,6 +164,7 @@ Campaigns support the following rule types (must support combinations):
 6. **Device Tags** - Custom key-value tags (e.g., "env:staging")
 
 #### AC 2.2: Rule Builder Interface
+
 - **Given** user is in campaign creation or editing
 - **When** they access the "Target Devices" section
 - **Then** a rule builder displays with:
@@ -160,6 +175,7 @@ Campaigns support the following rule types (must support combinations):
   - Clear All button to remove all rules
 
 Example:
+
 ```
 Device Model    =    device-x1
 AND Location    =    us-west
@@ -168,6 +184,7 @@ OR Device Tags  contains env:staging
 ```
 
 #### AC 2.3: Device Count Preview
+
 - **Given** a user configures targeting rules
 - **When** they click "Check Matching Devices"
 - **Then**:
@@ -178,6 +195,7 @@ OR Device Tags  contains env:staging
   - Shows warning if > 50% of all devices match
 
 #### AC 2.4: Device List View
+
 - **Given** a campaign detail view is open
 - **When** user views the "Target Devices" tab
 - **Then** displays paginated table (100 rows per page) with:
@@ -195,6 +213,7 @@ OR Device Tags  contains env:staging
   - By Search (device ID)
 
 #### AC 2.5: Exclude Devices
+
 - **Given** a campaign is active
 - **When** user wants to exclude specific devices
 - **Then** system supports:
@@ -206,6 +225,7 @@ OR Device Tags  contains env:staging
   - Audit log records exclusion with reason
 
 #### AC 2.6: Target Validation
+
 - **Given** campaign targeting rules are configured
 - **When** user attempts to schedule
 - **Then** system validates:
@@ -220,11 +240,13 @@ OR Device Tags  contains env:staging
 ## Task 3: Rollout Stages
 
 ### Description
+
 Break the deployment into logical stages, each with specific targets, timing, and success criteria.
 
 ### Acceptance Criteria
 
 #### AC 3.1: Stage Creation
+
 - **Given** a campaign is in DRAFT status
 - **When** user navigates to "Rollout Stages" section
 - **Then** default single stage is created with:
@@ -236,6 +258,7 @@ Break the deployment into logical stages, each with specific targets, timing, an
   - Wait Duration Before Next: 0 hours
 
 #### AC 3.2: Stage Editor
+
 - **Given** user is configuring rollout stages
 - **When** they interact with stage editor
 - **Then** system supports:
@@ -253,6 +276,7 @@ Break the deployment into logical stages, each with specific targets, timing, an
   - **Wait Duration**: Hours input, 0-168 hours (7 days)
 
 #### AC 3.3: Stage Visualization
+
 - **Given** a user views campaign stages
 - **When** on the campaign detail page
 - **Then** displays visual timeline:
@@ -265,6 +289,7 @@ Break the deployment into logical stages, each with specific targets, timing, an
   - On hover: Shows detailed stage info tooltip
 
 Example:
+
 ```
 [Stage 1: 10%]  ─┬─ (0h wait)
                   │
@@ -274,6 +299,7 @@ Example:
 ```
 
 #### AC 3.4: Stage Validation
+
 - **Given** user configures multiple stages
 - **When** they save or schedule
 - **Then** system validates:
@@ -285,6 +311,7 @@ Example:
   - Shows error/warning messages for violations
 
 #### AC 3.5: Dynamic Stage Adjustment
+
 - **Given** a campaign is ACTIVE in Stage 1
 - **When** error rate exceeds pause condition threshold
 - **Then**:
@@ -295,6 +322,7 @@ Example:
   - Operator can choose to: Resume, Retry, Rollback, or Cancel
 
 #### AC 3.6: Stage Metrics
+
 - **Given** a stage is active or completed
 - **When** user views stage details
 - **Then** displays:
@@ -314,11 +342,13 @@ Example:
 ## Task 4: Scheduling
 
 ### Description
+
 Campaigns can be scheduled to start at specific times with granular scheduling options.
 
 ### Acceptance Criteria
 
 #### AC 4.1: Schedule Selection
+
 - **Given** a campaign is in DRAFT status
 - **When** user clicks "Schedule" button
 - **Then** scheduling options dialog displays:
@@ -330,6 +360,7 @@ Campaigns can be scheduled to start at specific times with granular scheduling o
   - **Recurring**: Checkbox (future feature placeholder)
 
 #### AC 4.2: Timezone Handling
+
 - **Given** user selects a schedule time
 - **When** they choose from timezone dropdown
 - **Then**:
@@ -340,6 +371,7 @@ Campaigns can be scheduled to start at specific times with granular scheduling o
   - Alerts and notifications use user's timezone
 
 #### AC 4.3: Campaign Scheduling
+
 - **Given** all campaign details are configured
 - **When** user confirms scheduling
 - **Then**:
@@ -351,6 +383,7 @@ Campaigns can be scheduled to start at specific times with granular scheduling o
   - Manual "Start Now" button available if scheduled in future
 
 #### AC 4.4: Scheduled Campaign Automatic Start
+
 - **Given** a campaign has SCHEDULED status
 - **When** the scheduled start time arrives
 - **Then**:
@@ -362,6 +395,7 @@ Campaigns can be scheduled to start at specific times with granular scheduling o
   - Telemetry events published: `campaign.started`
 
 #### AC 4.5: Schedule Modification
+
 - **Given** a campaign is SCHEDULED
 - **When** user attempts to modify schedule
 - **Then**:
@@ -372,6 +406,7 @@ Campaigns can be scheduled to start at specific times with granular scheduling o
   - Cannot schedule past current time
 
 #### AC 4.6: Campaign Delay Handling
+
 - **Given** a campaign is SCHEDULED for a specific time
 - **When** the scheduled start time arrives but system is unavailable
 - **Then**:
@@ -385,11 +420,13 @@ Campaigns can be scheduled to start at specific times with granular scheduling o
 ## Task 5: Pause/Resume Rollout
 
 ### Description
+
 Operations engineers can pause campaigns to investigate issues, then resume when ready.
 
 ### Acceptance Criteria
 
 #### AC 5.1: Manual Pause
+
 - **Given** a campaign is ACTIVE
 - **When** user clicks "Pause Campaign"
 - **Then**:
@@ -406,6 +443,7 @@ Operations engineers can pause campaigns to investigate issues, then resume when
     - Alert sent: "Campaign [X] paused by [user]"
 
 #### AC 5.2: Automatic Pause on Condition
+
 - **Given** a stage has pause condition configured
 - **When** condition is triggered (e.g., error rate > 5%)
 - **Then**:
@@ -417,6 +455,7 @@ Operations engineers can pause campaigns to investigate issues, then resume when
   - Manual approval required to continue (see AC 5.4)
 
 #### AC 5.3: Pause Window Behavior
+
 - **Given** a campaign is PAUSED
 - **When** devices check for updates during pause
 - **Then**:
@@ -426,6 +465,7 @@ Operations engineers can pause campaigns to investigate issues, then resume when
   - No automatic rollback to previous version
 
 #### AC 5.4: Resume from Pause
+
 - **Given** a campaign is PAUSED
 - **When** user clicks "Resume Campaign"
 - **Then**:
@@ -441,6 +481,7 @@ Operations engineers can pause campaigns to investigate issues, then resume when
     - Telemetry event: `campaign.resumed`
 
 #### AC 5.5: Resume with Adjustment
+
 - **Given** a campaign is PAUSED due to error rate
 - **When** user clicks "Resume with Adjustments"
 - **Then** options dialog shows:
@@ -455,6 +496,7 @@ Operations engineers can pause campaigns to investigate issues, then resume when
   - Summary email sent with changes
 
 #### AC 5.6: Pause Expiry
+
 - **Given** a campaign is PAUSED
 - **When** operator sets a pause duration (e.g., 24 hours)
 - **Then**:
@@ -465,6 +507,7 @@ Operations engineers can pause campaigns to investigate issues, then resume when
   - Operator can cancel expiry if needed
 
 #### AC 5.7: Pause Metrics
+
 - **Given** a paused campaign
 - **When** user views campaign metrics
 - **Then** displays:
@@ -480,11 +523,13 @@ Operations engineers can pause campaigns to investigate issues, then resume when
 ## Task 6: Retry Failed Devices
 
 ### Description
+
 Automatically or manually retry firmware deployment on devices that failed.
 
 ### Acceptance Criteria
 
 #### AC 6.1: Automatic Retry Configuration
+
 - **Given** a campaign is created
 - **When** user configures retry settings
 - **Then** form shows:
@@ -495,6 +540,7 @@ Automatically or manually retry firmware deployment on devices that failed.
   - **Permanent Failure Threshold**: Number of retries before marking as permanent failure
 
 #### AC 6.2: Automatic Retry Execution
+
 - **Given** a device fails initial deployment
 - **When** auto-retry is enabled
 - **Then**:
@@ -506,6 +552,7 @@ Automatically or manually retry firmware deployment on devices that failed.
   - Alert sent after max retries exceeded: "Device [X] failed after 3 attempts"
 
 #### AC 6.3: Retry Status Tracking
+
 - **Given** a device has been retried
 - **When** viewing device details
 - **Then** displays:
@@ -516,6 +563,7 @@ Automatically or manually retry firmware deployment on devices that failed.
   - Estimated Next Attempt: "In 45 minutes"
 
 #### AC 6.4: Manual Retry - Individual Device
+
 - **Given** a campaign shows failed devices
 - **When** user selects a device and clicks "Retry"
 - **Then**:
@@ -528,6 +576,7 @@ Automatically or manually retry firmware deployment on devices that failed.
     - Operator name recorded as retry initiator
 
 #### AC 6.5: Manual Retry - Bulk
+
 - **Given** a campaign has multiple failed devices
 - **When** user multi-selects failed devices and clicks "Retry Selected"
 - **Then**:
@@ -543,6 +592,7 @@ Automatically or manually retry firmware deployment on devices that failed.
     - Summary email sent with retry details
 
 #### AC 6.6: Failure Analysis
+
 - **Given** devices have failed deployment
 - **When** user clicks "View Failure Analysis"
 - **Then** displays:
@@ -553,13 +603,14 @@ Automatically or manually retry firmware deployment on devices that failed.
     - "Device Offline": 1 device
   - **Failure Timeline**: Graph showing when failures occurred
   - **Pattern Detection**: "5 devices failed during upload stage"
-  - **Recommendations**: 
+  - **Recommendations**:
     - "Consider reducing concurrent deployments"
     - "Extend timeout threshold"
     - "Check network connectivity in region [X]"
   - **Export Report**: PDF/CSV export option
 
 #### AC 6.7: Permanent Failure Handling
+
 - **Given** a device has failed max retry attempts
 - **When** permanent failure threshold is reached
 - **Then**:
@@ -571,6 +622,7 @@ Automatically or manually retry firmware deployment on devices that failed.
   - Incident ticket auto-generated (if integration available)
 
 #### AC 6.8: Successful Retry
+
 - **Given** a device is being retried
 - **When** retry deployment succeeds
 - **Then**:
@@ -581,6 +633,7 @@ Automatically or manually retry firmware deployment on devices that failed.
   - Device appears in completed devices list
 
 #### AC 6.9: Retry Limits
+
 - **Given** retry configuration is set
 - **When** evaluating retry logic
 - **Then** system enforces:
@@ -591,6 +644,7 @@ Automatically or manually retry firmware deployment on devices that failed.
   - Warning shown if retry strategy extends campaign > 30 days
 
 #### AC 6.10: Retry Reporting
+
 - **Given** a campaign completes
 - **When** user views final report
 - **Then** displays:
@@ -612,6 +666,7 @@ Automatically or manually retry firmware deployment on devices that failed.
 ## Database Schema
 
 ### Campaign Table
+
 ```sql
 CREATE TABLE campaigns (
   id UUID PRIMARY KEY,
@@ -740,17 +795,20 @@ GET    /api/v1/campaigns/:id/stages      -- Get stage details
 ## Integration Points
 
 ### Device Registry Service
+
 - **Query**: Get devices matching targeting rules
 - **Endpoint**: `GET /api/v1/devices/search`
 - **Request**: `{ rules: [{ type, operator, value }] }`
 - **Response**: `{ count: int, devices: [{ id, model, location, version, ... }] }`
 
 ### Notification Service
+
 - **Publish**: OTA update notifications via MQTT
 - **Topic**: `devices/{deviceId}/ota/update`
 - **Payload**: `{ campaign_id, firmware_id, firmware_version, download_url, signature, ... }`
 
 ### Telemetry API
+
 - **Events**:
   - `campaign.created`
   - `campaign.scheduled`
@@ -764,11 +822,13 @@ GET    /api/v1/campaigns/:id/stages      -- Get stage details
   - `campaign.device.retried`
 
 ### Firmware API
+
 - **Query**: Get firmware details for campaign
 - **Endpoint**: `GET /api/v1/firmware/{id}`
 - **Used for**: Validation, version checking, signature details
 
 ### Admin Portal Dashboard
+
 - **Display**: Campaign list, real-time progress, alerts
 - **Integration**: WebSocket for live updates
 
@@ -777,12 +837,14 @@ GET    /api/v1/campaigns/:id/stages      -- Get stage details
 ## User Interface Components
 
 ### Campaign List View
+
 - Filterable table with status, model, progress
 - Quick actions: View, Edit, Schedule, Cancel
 - Search by name/description
 - Date range filter
 
 ### Campaign Creation Wizard
+
 - Step 1: Basic info (name, description, firmware)
 - Step 2: Target devices (rules)
 - Step 3: Rollout stages
@@ -790,6 +852,7 @@ GET    /api/v1/campaigns/:id/stages      -- Get stage details
 - Step 5: Confirmation/Review
 
 ### Campaign Detail Dashboard
+
 - Header: Status, timeline, key metrics
 - Tabs:
   - Overview: Summary stats, timeline
@@ -800,6 +863,7 @@ GET    /api/v1/campaigns/:id/stages      -- Get stage details
   - Audit: Event log with timestamps
 
 ### Real-time Monitoring
+
 - Live device status updates via WebSocket
 - Alerts for threshold breaches
 - Auto-pause notifications
@@ -810,6 +874,7 @@ GET    /api/v1/campaigns/:id/stages      -- Get stage details
 ## Testing Requirements
 
 ### Unit Tests
+
 - Campaign CRUD operations
 - Targeting rule evaluation
 - Stage validation logic
@@ -817,18 +882,21 @@ GET    /api/v1/campaigns/:id/stages      -- Get stage details
 - Pause/resume state transitions
 
 ### Integration Tests
+
 - Device registry query with complex rules
 - Database transaction atomicity
 - Notification service publish
 - Telemetry event recording
 
 ### E2E Tests
+
 - Complete campaign lifecycle (create → schedule → active → complete)
 - Stage progression with pause conditions
 - Manual and automatic retries
 - Device filtering and targeting
 
 ### Performance Tests
+
 - Campaign creation with 10k+ target devices
 - Stage progression with 1000 concurrent devices
 - Retry queue processing

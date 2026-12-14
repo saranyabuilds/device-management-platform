@@ -38,8 +38,16 @@ export const appRoutes: Route[] = [
       },
       { path: 'firmware', component: FirmwarePageComponent, title: 'Firmware' },
       { path: 'ota-updates', component: OtaUpdatesPageComponent, title: 'OTA Updates' },
-      { path: 'ota-updates/new', component: OtaUpdateCreatePageComponent, title: 'Create Campaign' },
-      { path: 'ota-updates/:id', component: OtaUpdateDetailPageComponent, title: 'Campaign Details' },
+      {
+        path: 'ota-updates/new',
+        component: OtaUpdateCreatePageComponent,
+        title: 'Create Campaign',
+      },
+      {
+        path: 'ota-updates/:id',
+        component: OtaUpdateDetailPageComponent,
+        title: 'Campaign Details',
+      },
       {
         path: 'users',
         component: UsersPageComponent,

@@ -154,11 +154,7 @@
   ],
   "refresh": "30s",
   "schemaVersion": 39,
-  "tags": [
-    "device-api",
-    "spring",
-    "prometheus"
-  ],
+  "tags": ["device-api", "spring", "prometheus"],
   "templating": {
     "list": []
   },

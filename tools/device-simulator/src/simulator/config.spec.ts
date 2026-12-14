@@ -2,26 +2,29 @@ import { parseDuration, parseSimulatorConfig } from './config';
 
 describe('parseSimulatorConfig', () => {
   it('parses CLI options and keeps dry-run enabled by default', () => {
-    const config = parseSimulatorConfig([
-      '--count',
-      '3',
-      '--serial-prefix',
-      'SN-LOAD',
-      '--heartbeat-interval',
-      '5s',
-      '--telemetry-interval',
-      '1m',
-      '--duration',
-      '2m',
-      '--failure-mode',
-      'telemetry-burst',
-      '--firmware-version',
-      '2.1.0',
-      '--model',
-      'gateway-x',
-      '--tenant-id',
-      'tenant-a',
-    ], {});
+    const config = parseSimulatorConfig(
+      [
+        '--count',
+        '3',
+        '--serial-prefix',
+        'SN-LOAD',
+        '--heartbeat-interval',
+        '5s',
+        '--telemetry-interval',
+        '1m',
+        '--duration',
+        '2m',
+        '--failure-mode',
+        'telemetry-burst',
+        '--firmware-version',
+        '2.1.0',
+        '--model',
+        'gateway-x',
+        '--tenant-id',
+        'tenant-a',
+      ],
+      {},
+    );
 
     expect(config.count).toBe(3);
     expect(config.serialPrefix).toBe('SN-LOAD');
@@ -56,7 +59,9 @@ describe('parseSimulatorConfig', () => {
   });
 
   it('rejects unknown failure modes', () => {
-    expect(() => parseSimulatorConfig(['--failure-mode', 'bad-mode'], {})).toThrow('Unsupported failure mode');
+    expect(() => parseSimulatorConfig(['--failure-mode', 'bad-mode'], {})).toThrow(
+      'Unsupported failure mode',
+    );
   });
 });
 

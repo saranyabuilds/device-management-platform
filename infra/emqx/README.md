@@ -25,8 +25,8 @@ certificate process.
 
 The local bootstrap file defines sample device users:
 
-| Username | Password |
-| --- | --- |
+| Username          | Password                        |
+| ----------------- | ------------------------------- |
 | `device_SN123456` | `dev-device-SN123456-change-me` |
 | `device_SN654321` | `dev-device-SN654321-change-me` |
 

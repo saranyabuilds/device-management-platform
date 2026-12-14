@@ -26,13 +26,15 @@ export class MqttPublisher {
     const socket = await this.connectSocket(endpoint);
 
     try {
-      socket.write(connectPacket({
-        clientId: options.clientId,
-        username: options.username,
-        password: options.password,
-        cleanStart: this.config.cleanStart,
-        keepAliveSeconds: this.config.keepAliveSeconds,
-      }));
+      socket.write(
+        connectPacket({
+          clientId: options.clientId,
+          username: options.username,
+          password: options.password,
+          cleanStart: this.config.cleanStart,
+          keepAliveSeconds: this.config.keepAliveSeconds,
+        }),
+      );
       await waitForConnack(socket, this.config.connectTimeoutMs);
 
       socket.write(publishPacket(options.topic, options.payload));
@@ -100,9 +102,18 @@ function connectPacket(options: {
 }): Buffer {
   const variableHeader = Buffer.concat([
     encodeString('MQTT'),
-    Buffer.from([0x04, connectFlags(options.cleanStart), options.keepAliveSeconds >> 8, options.keepAliveSeconds & 0xff]),
+    Buffer.from([
+      0x04,
+      connectFlags(options.cleanStart),
+      options.keepAliveSeconds >> 8,
+      options.keepAliveSeconds & 0xff,
+    ]),
   ]);
-  const payload = Buffer.concat([encodeString(options.clientId), encodeString(options.username), encodeString(options.password)]);
+  const payload = Buffer.concat([
+    encodeString(options.clientId),
+    encodeString(options.username),
+    encodeString(options.password),
+  ]);
   const remainingLength = encodeRemainingLength(variableHeader.length + payload.length);
   return Buffer.concat([Buffer.from([0x10]), remainingLength, variableHeader, payload]);
 }
