@@ -110,7 +110,12 @@ import_server_key() {
   on_server "set -euo pipefail
     tmp=\$(sudo mktemp -d)
     trap 'sudo rm -rf \"\$tmp\" ~/ca-import-job.pem' EXIT
-    sudo openssl pkey -in $CA_VOLUME_DIR/ca.key -outform DER -out \"\$tmp/key.der\"
+    # KMS wants PKCS#8 DER with the public key. device-api's file holds only the private value,
+    # and 'openssl pkey -outform DER' would write the older SEC1 form: rebuild it with openssl ec.
+    sudo sh -c \"openssl ec -in $CA_VOLUME_DIR/ca.key -outform PEM 2>/dev/null |
+      openssl pkcs8 -topk8 -nocrypt -outform DER -out \$tmp/key.der\"
+    size=\$(sudo stat -c %s \"\$tmp/key.der\")
+    if [ \"\$size\" -lt 130 ]; then echo \"CA key in unexpected form (\$size bytes)\" >&2; exit 1; fi
     sudo openssl rand -out \"\$tmp/aes.bin\" 32
     sudo openssl pkeyutl -encrypt -pubin -inkey ~/ca-import-job.pem -in \"\$tmp/aes.bin\" \
       -out \"\$tmp/wrapped-aes.bin\" -pkeyopt rsa_padding_mode:oaep \
