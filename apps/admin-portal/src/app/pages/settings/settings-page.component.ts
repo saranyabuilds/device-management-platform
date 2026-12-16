@@ -1,11 +1,15 @@
 import { AsyncPipe } from '@angular/common';
-import { Component, inject } from '@angular/core';
+import { HttpErrorResponse } from '@angular/common/http';
+import { Component, inject, signal } from '@angular/core';
+import { FormsModule, NgForm } from '@angular/forms';
 import { environment } from '../../../environments/environment';
 import { AuthService } from '../../core/auth/auth.service';
+import { NotificationService } from '../../core/notifications/notification.service';
+import { MaterialModule } from '../../shared/material/material.module';
 import { PageHeaderComponent, StatePanelComponent, humanizeStatus } from '../../shared/ui';
 
 @Component({
-  imports: [AsyncPipe, PageHeaderComponent, StatePanelComponent],
+  imports: [AsyncPipe, FormsModule, MaterialModule, PageHeaderComponent, StatePanelComponent],
   selector: 'app-settings-page',
   template: `
     <app-page-header
@@ -51,6 +55,53 @@ import { PageHeaderComponent, StatePanelComponent, humanizeStatus } from '../../
       <section class="surface-panel">
         <header class="panel-header">
           <div>
+            <h2>Change password</h2>
+            <p>Signs you out on every other device.</p>
+          </div>
+        </header>
+        <form
+          class="password-form"
+          #passwordForm="ngForm"
+          (ngSubmit)="changePassword(passwordForm)"
+        >
+          <mat-form-field appearance="outline">
+            <mat-label>Current password</mat-label>
+            <input
+              matInput
+              type="password"
+              name="currentPassword"
+              autocomplete="current-password"
+              required
+              ngModel
+            />
+          </mat-form-field>
+          <mat-form-field appearance="outline">
+            <mat-label>New password</mat-label>
+            <input
+              matInput
+              type="password"
+              name="newPassword"
+              autocomplete="new-password"
+              required
+              ngModel
+            />
+            <mat-hint>12+ characters with upper and lower case, a number and a symbol</mat-hint>
+          </mat-form-field>
+          <button
+            mat-flat-button
+            color="primary"
+            type="submit"
+            data-testid="change-password"
+            [disabled]="passwordForm.invalid || saving()"
+          >
+            Change Password
+          </button>
+        </form>
+      </section>
+
+      <section class="surface-panel">
+        <header class="panel-header">
+          <div>
             <h2>Environment</h2>
             <p>Where this portal sends its requests.</p>
           </div>
@@ -85,6 +136,11 @@ import { PageHeaderComponent, StatePanelComponent, humanizeStatus } from '../../
       }
       .settings-grid .surface-panel + .surface-panel {
         margin-top: 0;
+      }
+      .password-form {
+        display: grid;
+        gap: 12px;
+        max-width: 420px;
       }
       .wide {
         grid-column: 1 / -1;
@@ -125,10 +181,39 @@ import { PageHeaderComponent, StatePanelComponent, humanizeStatus } from '../../
   ],
 })
 export class SettingsPageComponent {
-  readonly user$ = inject(AuthService).currentUser$;
+  private readonly auth = inject(AuthService);
+  private readonly notifications = inject(NotificationService);
+  readonly user$ = this.auth.currentUser$;
+  readonly saving = signal(false);
   readonly environmentName = environment.environmentName;
   readonly production = environment.production;
   readonly apiBaseUrl = environment.apiBaseUrl;
+
+  changePassword(form: NgForm): void {
+    const { currentPassword, newPassword } = form.value as {
+      currentPassword: string;
+      newPassword: string;
+    };
+    this.saving.set(true);
+    this.auth.changePassword(currentPassword, newPassword).subscribe({
+      next: () => {
+        this.saving.set(false);
+        form.resetForm();
+        this.notifications.showInfo('Password changed. Your other sessions were signed out.');
+      },
+      error: (error: HttpErrorResponse) => {
+        this.saving.set(false);
+        const body = error.error as
+          | { message?: string; fieldErrors?: { message: string }[] }
+          | undefined;
+        this.notifications.showError(
+          body?.fieldErrors?.map((field) => field.message).join(' ') ||
+            body?.message ||
+            'Unable to change the password.',
+        );
+      },
+    });
+  }
 
   label(value: string): string {
     return humanizeStatus(value);

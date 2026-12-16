@@ -3,6 +3,7 @@ package com.devicemanagement.deviceapi.controller;
 import com.devicemanagement.deviceapi.dto.auth.AuthTokenResponse;
 import com.devicemanagement.deviceapi.dto.auth.CurrentUserResponse;
 import com.devicemanagement.deviceapi.dto.auth.LoginRequest;
+import com.devicemanagement.deviceapi.dto.auth.PasswordChangeRequest;
 import com.devicemanagement.deviceapi.dto.auth.PasswordPolicyValidationRequest;
 import com.devicemanagement.deviceapi.dto.auth.RefreshTokenRequest;
 import com.devicemanagement.deviceapi.security.AuthSessionService;
@@ -54,6 +55,17 @@ public class AuthController {
   @Operation(summary = "Validate password policy")
   public void validatePassword(@Valid @RequestBody PasswordPolicyValidationRequest request) {
     passwordPolicyValidator.validate(request.password());
+  }
+
+  @PostMapping("/password")
+  @Operation(
+      summary = "Change own password",
+      description = "Ends the user's other sessions and returns new tokens for this one")
+  public AuthTokenResponse changePassword(
+      Authentication authentication, @Valid @RequestBody PasswordChangeRequest request) {
+    return AuthTokenResponse.from(
+        authSessionService.changePassword(
+            authentication.getName(), request.currentPassword(), request.newPassword()));
   }
 
   @GetMapping("/me")

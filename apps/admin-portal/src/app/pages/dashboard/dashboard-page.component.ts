@@ -1,6 +1,7 @@
 import { ChangeDetectorRef, Component, inject, OnDestroy, OnInit } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { MatTooltipModule } from '@angular/material/tooltip';
+import { RouterLink } from '@angular/router';
 import { AuthService } from '../../core/auth/auth.service';
 import { ApiService } from '../../core/http/api.service';
 import { MaterialModule } from '../../shared/material/material.module';
@@ -21,7 +22,13 @@ interface TelemetrySummary {
   offlineDeviceCount?: number;
   totalDevicesReporting: number;
   firmwareDistribution: Record<string, number>;
-  healthAlerts: Array<{ deviceId: string; severity: string; reason: string }>;
+  healthAlerts: Array<{
+    id: string;
+    deviceId: string;
+    severity: string;
+    reason: string;
+    status: string;
+  }>;
   recentTelemetry: Array<{
     id: string;
     deviceId: string;
@@ -40,6 +47,7 @@ interface TelemetrySummary {
     MatTooltipModule,
     PageHeaderComponent,
     RelativeTimePipe,
+    RouterLink,
     StatePanelComponent,
     StatusBadgeComponent,
   ],
@@ -215,7 +223,7 @@ interface TelemetrySummary {
         </header>
         @if (healthAlerts.length) {
           <ul class="alert-list">
-            @for (alert of healthAlerts; track alert.deviceId + alert.reason) {
+            @for (alert of healthAlerts; track alert.id) {
               <li class="alert-row" [class.critical]="alert.severity === 'CRITICAL'">
                 <mat-icon class="alert-icon" aria-hidden="true">{{
                   alert.severity === 'CRITICAL' ? 'error' : 'warning'
@@ -224,10 +232,14 @@ interface TelemetrySummary {
                   <strong class="mono">{{ alert.deviceId }}</strong>
                   <span>{{ alert.reason }}</span>
                 </div>
+                @if (alert.status === 'ACKNOWLEDGED') {
+                  <app-status-badge status="ACKNOWLEDGED" />
+                }
                 <app-status-badge [status]="alert.severity" />
               </li>
             }
           </ul>
+          <a mat-button routerLink="/alerts">Manage alerts</a>
         } @else {
           <app-state-panel
             data-compact

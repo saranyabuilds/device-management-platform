@@ -88,7 +88,7 @@ describe('AuditService (in memory)', () => {
 
   it('offers the actions and actors seen so far as filter values', async () => {
     expect(await service.filterOptions()).toEqual({
-      sources: ['firmware', 'campaign', 'signing-key', 'audit'],
+      sources: ['firmware', 'campaign', 'signing-key', 'access', 'device', 'audit'],
       actions: ['APPROVE', 'STARTED', 'UPLOAD'],
       actors: ['admin@example.com', 'anonymous', 'system'],
     });

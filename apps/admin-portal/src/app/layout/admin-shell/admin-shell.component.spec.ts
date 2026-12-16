@@ -62,7 +62,7 @@ describe('AdminShellComponent', () => {
       fixture.nativeElement.querySelectorAll('.shell__nav-heading') as NodeListOf<HTMLElement>,
     ).map((heading) => heading.textContent?.trim());
     expect(headings).toEqual(['Fleet', 'Software', 'Administration']);
-    expect(fixture.nativeElement.querySelectorAll('.shell__nav-item').length).toBe(7);
+    expect(fixture.nativeElement.querySelectorAll('.shell__nav-item').length).toBe(8);
   });
 
   it('should hide nav items, and a group left empty, without the permission', () => {
@@ -75,7 +75,7 @@ describe('AdminShellComponent', () => {
     const labels = text(fixture);
     expect(labels).not.toContain('Devices');
     expect(fixture.nativeElement.querySelector('.shell__search')).toBeNull();
-    expect(fixture.nativeElement.querySelectorAll('.shell__nav-item').length).toBe(6);
+    expect(fixture.nativeElement.querySelectorAll('.shell__nav-item').length).toBe(7);
   });
 
   it('should link the product name and logo to the dashboard', () => {

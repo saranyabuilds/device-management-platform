@@ -31,7 +31,14 @@ describe('authInterceptor', () => {
     request.flush({});
   });
 
-  it('does not send the (possibly expired) access token to the auth endpoints', () => {
+  it('sends the access token for a password change, which needs a signed-in user', () => {
+    http.post('/api/v1/auth/password', {}).subscribe();
+    const request = httpTesting.expectOne('/api/v1/auth/password');
+    expect(request.request.headers.get('Authorization')).toBe('Bearer access-token');
+    request.flush({});
+  });
+
+  it('does not send the (possibly expired) access token to sign-in and refresh', () => {
     http.post('/api/v1/auth/refresh', { refreshToken: 'r' }).subscribe();
     const request = httpTesting.expectOne('/api/v1/auth/refresh');
     expect(request.request.headers.has('Authorization')).toBe(false);

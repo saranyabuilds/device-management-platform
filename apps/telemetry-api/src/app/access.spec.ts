@@ -14,6 +14,9 @@ const ROUTES: ReadonlyArray<[string, string, string]> = [
   ['GET', '/telemetry/summary', 'TELEMETRY_READ'],
   ['GET', '/telemetry/devices/:deviceId', 'TELEMETRY_READ'],
   ['POST', '/telemetry', 'DEVICE_WRITE'],
+  ['GET', '/telemetry/alerts', 'TELEMETRY_READ'],
+  ['POST', '/telemetry/alerts/:id/acknowledge', 'DEVICE_WRITE'],
+  ['POST', '/telemetry/alerts/:id/resolve', 'DEVICE_WRITE'],
 ];
 
 describe('telemetry-api access control (HTTP)', () => {
@@ -56,6 +59,9 @@ describe('telemetry-api access control (HTTP)', () => {
             ingest: jest.fn(() => ({})),
             getSummary: jest.fn(() => ({})),
             getDeviceHistory: jest.fn(() => []),
+            listAlerts: jest.fn(() => []),
+            acknowledgeAlert: jest.fn(() => ({ id: 'x1' })),
+            resolveAlert: jest.fn(() => ({ id: 'x1' })),
           },
         },
       ],

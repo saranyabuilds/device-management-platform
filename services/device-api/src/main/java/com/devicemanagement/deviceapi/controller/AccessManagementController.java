@@ -1,9 +1,16 @@
 package com.devicemanagement.deviceapi.controller;
 
+import com.devicemanagement.deviceapi.dto.auth.PasswordResetRequest;
 import com.devicemanagement.deviceapi.dto.auth.RoleResponse;
 import com.devicemanagement.deviceapi.dto.auth.RoleUpsertRequest;
 import com.devicemanagement.deviceapi.dto.auth.UserAccessResponse;
+import com.devicemanagement.deviceapi.dto.auth.UserCreateRequest;
 import com.devicemanagement.deviceapi.dto.auth.UserRoleAssignmentRequest;
+import com.devicemanagement.deviceapi.dto.auth.UserUpdateRequest;
+import com.devicemanagement.deviceapi.security.AuthenticatedUser;
+import com.devicemanagement.deviceapi.security.UserManagementService;
+import org.springframework.security.core.Authentication;
+import org.springframework.web.bind.annotation.PatchMapping;
 import com.devicemanagement.deviceapi.security.Permission;
 import com.devicemanagement.deviceapi.security.RoleManagementService;
 import com.devicemanagement.deviceapi.security.UserAuthenticationService;
@@ -33,9 +40,10 @@ public class AccessManagementController {
 
   private final RoleManagementService roleManagementService;
   private final UserAuthenticationService userAuthenticationService;
+  private final UserManagementService userManagementService;
 
   @GetMapping("/roles")
-  @PreAuthorize("hasAuthority('ROLE_MANAGE')")
+  @PreAuthorize("hasAnyAuthority('ROLE_MANAGE', 'USER_READ')")
   @Operation(summary = "List roles")
   public List<RoleResponse> getRoles() {
     return roleManagementService.getRoles().stream().map(RoleResponse::from).toList();
@@ -68,7 +76,7 @@ public class AccessManagementController {
   }
 
   @GetMapping("/permissions")
-  @PreAuthorize("hasAuthority('ROLE_MANAGE')")
+  @PreAuthorize("hasAnyAuthority('ROLE_MANAGE', 'USER_READ')")
   @Operation(summary = "List permissions")
   public List<Permission> getPermissions() {
     return roleManagementService.getPermissions();
@@ -83,13 +91,55 @@ public class AccessManagementController {
         .toList();
   }
 
+  @PostMapping("/users")
+  @ResponseStatus(HttpStatus.CREATED)
+  @PreAuthorize("hasAuthority('USER_WRITE')")
+  @Operation(
+      summary = "Add a user",
+      description = "The roles may grant only permissions the caller has")
+  public UserAccessResponse createUser(
+      Authentication caller, @Valid @RequestBody UserCreateRequest request) {
+    return response(
+        userManagementService.create(
+            caller, request.email(), request.displayName(), request.password(), request.roles()));
+  }
+
+  @PatchMapping("/users/{userId}")
+  @PreAuthorize("hasAuthority('USER_WRITE')")
+  @Operation(
+      summary = "Change a user's name or deactivate them",
+      description = "A deactivated user cannot sign in and their sessions end")
+  public UserAccessResponse updateUser(
+      Authentication caller,
+      @PathVariable String userId,
+      @Valid @RequestBody UserUpdateRequest request) {
+    return response(
+        userManagementService.update(caller, userId, request.displayName(), request.active()));
+  }
+
+  @PostMapping("/users/{userId}/password")
+  @ResponseStatus(HttpStatus.NO_CONTENT)
+  @PreAuthorize("hasAuthority('USER_WRITE')")
+  @Operation(summary = "Reset a user's password", description = "The user's sessions end")
+  public void resetPassword(
+      Authentication caller,
+      @PathVariable String userId,
+      @Valid @RequestBody PasswordResetRequest request) {
+    userManagementService.resetPassword(caller, userId, request.password());
+  }
+
   @PutMapping("/users/{userId}/roles")
   @PreAuthorize("hasAuthority('ROLE_MANAGE')")
   @Operation(summary = "Replace user role assignments")
   public UserAccessResponse assignRoles(
-      @PathVariable String userId, @Valid @RequestBody UserRoleAssignmentRequest request) {
+      Authentication caller,
+      @PathVariable String userId,
+      @Valid @RequestBody UserRoleAssignmentRequest request) {
     log.info("Role assignment requested for userId={} roles={}", userId, request.roles());
-    var user = userAuthenticationService.assignRoles(userId, request.roles());
+    return response(userManagementService.assignRoles(caller, userId, request.roles()));
+  }
+
+  private UserAccessResponse response(AuthenticatedUser user) {
     return UserAccessResponse.from(user, roleManagementService.permissionsForRoles(user.roles()));
   }
 }

@@ -1,5 +1,6 @@
 package com.devicemanagement.deviceapi.security;
 
+import com.devicemanagement.deviceapi.audit.AuditTrail;
 import com.devicemanagement.deviceapi.persistence.RoleEntity;
 import com.devicemanagement.deviceapi.persistence.RoleRepository;
 import jakarta.annotation.PostConstruct;
@@ -65,6 +66,7 @@ public class RoleManagementService {
                   Permission.TELEMETRY_READ)));
 
   private final RoleRepository roleRepository;
+  private final AuditTrail auditTrail;
 
   @PostConstruct
   void seedSystemRoles() {
@@ -119,7 +121,12 @@ public class RoleManagementService {
       // Lost a race with a concurrent create of the same role id.
       throw roleAlreadyExists();
     }
-    return toDefinition(entity);
+    RoleDefinition created = toDefinition(entity);
+    auditTrail.record(
+        new AuditTrail.Event(
+            AuditTrail.SOURCE_ACCESS, "ROLE_CREATED", "role", created.id(), created.name(),
+            Map.of("permissions", permissionNames(created.permissions()))));
+    return created;
   }
 
   @Transactional
@@ -130,10 +137,30 @@ public class RoleManagementService {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "System roles cannot be changed");
     }
 
+    RoleDefinition before = toDefinition(existing);
     applyDefinition(
         existing,
         new RoleDefinition(existing.getId(), name.trim(), description, permissions, active, false));
-    return toDefinition(roleRepository.save(existing));
+    RoleDefinition after = toDefinition(roleRepository.save(existing));
+    auditTrail.record(
+        new AuditTrail.Event(
+            AuditTrail.SOURCE_ACCESS,
+            before.active() == after.active()
+                ? "ROLE_UPDATED"
+                : after.active() ? "ROLE_ACTIVATED" : "ROLE_DEACTIVATED",
+            "role",
+            after.id(),
+            after.name(),
+            Map.of(
+                "permissions",
+                Map.of(
+                    "from", permissionNames(before.permissions()),
+                    "to", permissionNames(after.permissions())))));
+    return after;
+  }
+
+  private static List<String> permissionNames(Set<Permission> permissions) {
+    return permissions.stream().map(Enum::name).sorted().toList();
   }
 
   @Transactional(readOnly = true)

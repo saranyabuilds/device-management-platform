@@ -12,8 +12,20 @@ const summary = {
   totalDevicesReporting: 4,
   firmwareDistribution: { '1.0.0': 2, '1.1.0': 1, '0.9.0': 1, unknown: 1 },
   healthAlerts: [
-    { deviceId: 'dev-A', severity: 'WARNING', reason: 'Battery below 30%' },
-    { deviceId: 'dev-B', severity: 'CRITICAL', reason: 'Temperature above 75C' },
+    {
+      id: 'a-1',
+      deviceId: 'dev-A',
+      severity: 'WARNING',
+      reason: 'Battery below 30%',
+      status: 'OPEN',
+    },
+    {
+      id: 'a-2',
+      deviceId: 'dev-B',
+      severity: 'CRITICAL',
+      reason: 'Temperature above 75C',
+      status: 'ACKNOWLEDGED',
+    },
   ],
   recentTelemetry: [],
 };

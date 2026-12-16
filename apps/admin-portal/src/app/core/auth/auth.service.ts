@@ -133,6 +133,19 @@ export class AuthService {
     }
   }
 
+  /**
+   * Changes the signed-in user's password. device-api ends all their sessions and returns
+   * new tokens for this one.
+   */
+  changePassword(currentPassword: string, newPassword: string): Observable<void> {
+    return this.http
+      .post<LoginResponse>(`${AUTH_API_URL}/password`, { currentPassword, newPassword })
+      .pipe(
+        tap((response) => this.storeSession(response)),
+        map(() => undefined),
+      );
+  }
+
   private storeSession(response: LoginResponse): void {
     localStorage.setItem(ACCESS_TOKEN_KEY, response.accessToken);
     localStorage.setItem(REFRESH_TOKEN_KEY, response.refreshToken);

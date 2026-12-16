@@ -1,5 +1,6 @@
 import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import mqtt, { MqttClient } from 'mqtt';
+import { otaCommandsPublished } from './ota-metrics';
 
 /**
  * MQTT Publisher Service
@@ -39,11 +40,22 @@ export class MqttPublisherService implements OnModuleDestroy {
 
       client.once('connect', () => {
         this.client = client;
-        client.subscribe('campaigns/+/devices/+/ack', { qos: 1 }, (error) => {
-          if (error)
-            this.logger.error(`Failed to subscribe to OTA acknowledgements: ${error.message}`);
-          else this.logger.log('Subscribed to OTA acknowledgement topic');
-        });
+        // A shared subscription: with several copies of firmware-api, the broker hands each
+        // acknowledgement to one of them. MQTT_SHARED_GROUP= (empty) subscribes plainly.
+        const group = process.env.MQTT_SHARED_GROUP ?? 'firmware-api';
+        const topic = 'campaigns/+/devices/+/ack';
+        client.subscribe(
+          group ? `$share/${group}/${topic}` : topic,
+          { qos: 1 },
+          (error, granted) => {
+            // The broker refuses a subscription (for example by its access rules) with QoS 128.
+            if (error || granted?.some((grant) => grant.qos === 128))
+              this.logger.error(
+                `Failed to subscribe to OTA acknowledgements: ${error?.message ?? 'refused by the broker'}`,
+              );
+            else this.logger.log('Subscribed to OTA acknowledgement topic');
+          },
+        );
         client.on('message', (topic, message) => {
           void this.handleAcknowledgementMessage(topic, message);
         });
@@ -82,6 +94,7 @@ export class MqttPublisherService implements OnModuleDestroy {
             error ? reject(error) : resolve(),
           );
         });
+        otaCommandsPublished.inc({ kind: payload.rollback === true ? 'rollback' : 'update' });
         return;
       } catch (error) {
         lastError = error;

@@ -615,7 +615,8 @@ class DeviceControllerIntegrationTest {
             .issuer("device-api")
             .issuedAt(now)
             .expiresAt(now.plusSeconds(900))
-            .subject("no-device-read@example.com")
+            // A real user (the token is checked against the users table), with no permissions.
+            .subject("viewer")
             .claim("roles", List.of())
             .claim("permissions", List.of())
             .build();

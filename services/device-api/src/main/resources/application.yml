@@ -57,6 +57,10 @@ management:
   metrics:
     tags:
       application: ${spring.application.name}
+    # Histogram buckets for request timings, so dashboards and alerts can compute p95 latency.
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
   prometheus:
     metrics:
       export:

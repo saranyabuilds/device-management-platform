@@ -1,0 +1,23 @@
+{
+  "name": "e2e",
+  "$schema": "../../node_modules/nx/schemas/project-schema.json",
+  "sourceRoot": "tools/e2e/src",
+  "projectType": "application",
+  "tags": ["type:e2e"],
+  "implicitDependencies": ["firmware-api", "telemetry-api", "device-simulator"],
+  "targets": {
+    "e2e": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "tools/e2e/run.sh"
+      }
+    },
+    "e2e-tests": {
+      "executor": "@nx/jest:jest",
+      "options": {
+        "jestConfig": "tools/e2e/jest.config.cts",
+        "runInBand": true
+      }
+    }
+  }
+}

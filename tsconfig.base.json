@@ -19,6 +19,7 @@
       "@device-management-platform/logging": ["./libs/logging/src/index.ts"],
       "@device-management-platform/validation": ["./libs/validation/src/index.ts"],
       "@device-management-platform/auth": ["./libs/auth/src/index.ts"],
+      "@device-management-platform/observability": ["./libs/observability/src/index.ts"],
       "@device-management-platform/device-domain": ["./libs/device-domain/src/index.ts"],
       "@device-management-platform/firmware-domain": ["./libs/firmware-domain/src/index.ts"],
       "@device-management-platform/telemetry-domain": ["./libs/telemetry-domain/src/index.ts"]

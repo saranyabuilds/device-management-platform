@@ -20,6 +20,7 @@ import { FirmwareService } from './firmware.service';
 import { DeviceRegistryService } from './device-registry.service';
 import { MqttPublisherService } from './mqtt-publisher.service';
 import { CampaignRepositoryService } from './campaign.repository';
+import { countCampaignsFrom, otaDeviceResults } from './ota-metrics';
 import { AuditService } from './audit.service';
 import { currentActor } from '@device-management-platform/auth';
 
@@ -100,6 +101,16 @@ const FAILED_STATUSES = new Set<CampaignDeviceStatus>([
   CampaignDeviceStatus.PermanentlyFailed,
 ]);
 
+/** A device's report on its update (or rollback), received over MQTT or HTTP. */
+interface DeviceAcknowledgment {
+  status: CampaignDeviceStatus;
+  currentStageId?: string;
+  downloadedAt?: string;
+  installedAt?: string;
+  errorMessage?: string;
+  firmwareVersion?: string;
+}
+
 /** What made a campaign pause itself: the failure counts at that moment and the threshold. */
 interface AutoPauseTrigger {
   failed: number;
@@ -117,7 +128,13 @@ const percent = (part: number, whole: number) =>
 @Injectable()
 export class CampaignService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(CampaignService.name);
+  /**
+   * Campaigns as last read from the database (or the only copy, without one). Every change
+   * re-reads its campaign under a row lock first; see withCampaignLock.
+   */
   private readonly campaigns = new Map<string, StoredCampaign>();
+  /** Campaigns this copy is changing right now, with the nesting depth. */
+  private readonly lockedHere = new Map<string, number>();
   private scheduler: NodeJS.Timeout | null = null;
 
   constructor(
@@ -141,6 +158,7 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
     });
     await this.campaignRepositoryService.initialize();
     await this.loadAllCampaigns();
+    countCampaignsFrom(() => Array.from(this.campaigns.values(), (campaign) => campaign.status));
     this.scheduler = setInterval(() => void this.scheduleCampaigns(), 30_000);
   }
 
@@ -150,19 +168,66 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
 
   private async loadAllCampaigns(): Promise<void> {
     const campaigns = await this.campaignRepositoryService.findAll();
-    for (const campaign of campaigns as unknown as StoredCampaign[]) {
-      this.campaigns.set(campaign.id, {
-        ...campaign,
-        deviceStatuses: new Map<string, DeviceStatus>(
-          Object.entries(
-            (campaign.deviceStatuses as unknown as Record<string, DeviceStatus>) ?? {},
-          ),
-        ),
-        auditEntries: campaign.auditEntries ?? [],
-      });
-      this.refreshAutoPauseReason(this.campaigns.get(campaign.id) as StoredCampaign);
-    }
+    for (const campaign of campaigns) this.cache(campaign);
     this.logger.log(`Loaded ${campaigns.length} campaigns from the database`);
+  }
+
+  /** Keeps the stored copy of a campaign in memory, in its working shape. */
+  private cache(stored: Record<string, unknown>): StoredCampaign {
+    const campaign = stored as unknown as StoredCampaign;
+    const working: StoredCampaign = {
+      ...campaign,
+      deviceStatuses: new Map<string, DeviceStatus>(
+        Object.entries((campaign.deviceStatuses as unknown as Record<string, DeviceStatus>) ?? {}),
+      ),
+      auditEntries: campaign.auditEntries ?? [],
+    };
+    this.refreshAutoPauseReason(working);
+    this.campaigns.set(working.id, working);
+    return working;
+  }
+
+  /**
+   * Runs a change to a campaign. With a database, the campaign's row stays locked until the
+   * change is saved, and the change starts from the stored campaign, so several copies of
+   * firmware-api can serve the same campaigns. Nested calls (an acknowledgement that pauses and
+   * rolls back) share the lock.
+   */
+  private async withCampaignLock<T>(id: string, change: () => Promise<T>): Promise<T> {
+    return this.campaignRepositoryService.withLock(id, async (stored) => {
+      if (stored) this.cache(stored);
+      else if (stored === null) this.campaigns.delete(id);
+      this.lockedHere.set(id, (this.lockedHere.get(id) ?? 0) + 1);
+      try {
+        return await change();
+      } finally {
+        const count = (this.lockedHere.get(id) ?? 1) - 1;
+        if (count > 0) this.lockedHere.set(id, count);
+        else this.lockedHere.delete(id);
+      }
+    });
+  }
+
+  /** Reads the campaign again, unless a change to it is under way here (that copy is newest). */
+  private async refreshCampaign(id: string): Promise<void> {
+    if (!this.campaignRepositoryService.isEnabled() || this.lockedHere.has(id)) return;
+    const stored = await this.campaignRepositoryService.find(id);
+    if (stored) this.cache(stored);
+    else this.campaigns.delete(id);
+  }
+
+  private async refreshAllCampaigns(): Promise<void> {
+    if (!this.campaignRepositoryService.isEnabled()) return;
+    const stored = await this.campaignRepositoryService.findAll();
+    const ids = new Set<string>();
+    for (const campaign of stored) {
+      const id = String(campaign.id);
+      ids.add(id);
+      if (!this.lockedHere.has(id)) this.cache(campaign);
+    }
+    for (const id of Array.from(this.campaigns.keys())) {
+      if (!ids.has(id) && !this.lockedHere.has(id)) this.campaigns.delete(id);
+    }
   }
 
   private async persistCampaign(campaign: StoredCampaign): Promise<void> {
@@ -237,6 +302,13 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
   }
 
   async updateCampaign(id: string, request: UpdateCampaignRequest): Promise<StoredCampaign> {
+    return this.withCampaignLock(id, () => this.updateCampaignNow(id, request));
+  }
+
+  private async updateCampaignNow(
+    id: string,
+    request: UpdateCampaignRequest,
+  ): Promise<StoredCampaign> {
     const campaign = this.campaigns.get(id);
     if (!campaign) {
       throw new Error(`Campaign not found: ${id}`);
@@ -272,14 +344,20 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
   }
 
   async getCampaign(id: string): Promise<StoredCampaign | undefined> {
+    await this.refreshCampaign(id);
     return this.campaigns.get(id);
   }
 
   async listCampaigns(): Promise<StoredCampaign[]> {
+    await this.refreshAllCampaigns();
     return Array.from(this.campaigns.values());
   }
 
   async deleteCampaign(id: string): Promise<void> {
+    return this.withCampaignLock(id, () => this.deleteCampaignNow(id));
+  }
+
+  private async deleteCampaignNow(id: string): Promise<void> {
     const campaign = this.campaigns.get(id);
     this.campaigns.delete(id);
     await this.campaignRepositoryService.delete(id);
@@ -296,6 +374,10 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
   }
 
   async pauseCampaign(id: string): Promise<StoredCampaign> {
+    return this.withCampaignLock(id, () => this.pauseCampaignNow(id));
+  }
+
+  private async pauseCampaignNow(id: string): Promise<StoredCampaign> {
     const campaign = this.campaigns.get(id);
     if (!campaign) {
       throw new Error(`Campaign not found: ${id}`);
@@ -325,6 +407,10 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
    * Resume a paused campaign. If it was waiting at a manual stage gate, the next stage starts now.
    */
   async resumeCampaign(id: string): Promise<StoredCampaign> {
+    return this.withCampaignLock(id, () => this.resumeCampaignNow(id));
+  }
+
+  private async resumeCampaignNow(id: string): Promise<StoredCampaign> {
     const campaign = this.campaigns.get(id);
     if (!campaign) {
       throw new Error(`Campaign not found: ${id}`);
@@ -362,6 +448,10 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
    * the first stage only. Later stages start as earlier ones finish.
    */
   async triggerCampaign(id: string): Promise<StoredCampaign> {
+    return this.withCampaignLock(id, () => this.triggerCampaignNow(id));
+  }
+
+  private async triggerCampaignNow(id: string): Promise<StoredCampaign> {
     const campaign = this.campaigns.get(id);
     if (!campaign) {
       throw new Error(`Campaign not found: ${id}`);
@@ -496,6 +586,13 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
     id: string,
     request: RetryDevicesRequest,
   ): Promise<{ campaignId: string; retriedDeviceIds: string[] }> {
+    return this.withCampaignLock(id, () => this.retryFailedDevicesNow(id, request));
+  }
+
+  private async retryFailedDevicesNow(
+    id: string,
+    request: RetryDevicesRequest,
+  ): Promise<{ campaignId: string; retriedDeviceIds: string[] }> {
     const campaign = this.campaigns.get(id);
     if (!campaign) throw new Error(`Campaign not found: ${id}`);
     if (
@@ -571,6 +668,13 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
     id: string,
     deviceIds?: string[],
   ): Promise<{ campaignId: string; rolledBackDeviceIds: string[] }> {
+    return this.withCampaignLock(id, () => this.rollbackFailedDevicesNow(id, deviceIds));
+  }
+
+  private async rollbackFailedDevicesNow(
+    id: string,
+    deviceIds?: string[],
+  ): Promise<{ campaignId: string; rolledBackDeviceIds: string[] }> {
     const campaign = this.campaigns.get(id);
     if (!campaign) throw new Error(`Campaign not found: ${id}`);
 
@@ -625,9 +729,17 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
     return { campaignId: id, rolledBackDeviceIds };
   }
 
+  /** Starts campaigns whose time has come. One copy of firmware-api runs it at a time. */
   async scheduleCampaigns(): Promise<void> {
+    await this.campaignRepositoryService
+      .asSchedulerLeader(() => this.startDueCampaigns())
+      .catch((error) => this.logger.error(`Campaign scheduler failed: ${error}`));
+  }
+
+  private async startDueCampaigns(): Promise<void> {
+    await this.refreshAllCampaigns();
     const now = new Date();
-    for (const campaign of this.campaigns.values()) {
+    for (const campaign of Array.from(this.campaigns.values())) {
       if (campaign.status === CampaignStatus.Scheduled && campaign.scheduleAt) {
         const scheduleTime = new Date(campaign.scheduleAt);
         if (scheduleTime <= now) {
@@ -644,14 +756,17 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
   async handleDeviceAcknowledgment(
     campaignId: string,
     deviceId: string,
-    acknowledgment: {
-      status: CampaignDeviceStatus;
-      currentStageId?: string;
-      downloadedAt?: string;
-      installedAt?: string;
-      errorMessage?: string;
-      firmwareVersion?: string;
-    },
+    acknowledgment: DeviceAcknowledgment,
+  ): Promise<void> {
+    return this.withCampaignLock(campaignId, () =>
+      this.handleDeviceAcknowledgmentNow(campaignId, deviceId, acknowledgment),
+    );
+  }
+
+  private async handleDeviceAcknowledgmentNow(
+    campaignId: string,
+    deviceId: string,
+    acknowledgment: DeviceAcknowledgment,
   ): Promise<void> {
     const campaign = this.campaigns.get(campaignId);
     if (!campaign) {
@@ -666,6 +781,10 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
     }
 
     deviceStatus.lastUpdated = new Date().toISOString();
+    otaDeviceResults.inc({
+      status: String(acknowledgment.status),
+      rollback: String(deviceStatus.rollbackStatus === 'PENDING'),
+    });
     this.logger.log(
       `Device ${deviceId} acknowledged campaign ${campaignId} with status ${acknowledgment.status}`,
     );
@@ -883,6 +1002,7 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
   }
 
   async getCampaignReport(id: string) {
+    await this.refreshCampaign(id);
     const campaign = this.campaigns.get(id);
     if (!campaign) return null;
 
@@ -961,6 +1081,10 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
   }
 
   async approveCampaign(id: string, actor?: string): Promise<StoredCampaign> {
+    return this.withCampaignLock(id, () => this.approveCampaignNow(id, actor));
+  }
+
+  private async approveCampaignNow(id: string, actor?: string): Promise<StoredCampaign> {
     const campaign = this.campaigns.get(id);
     if (!campaign) throw new Error(`Campaign not found: ${id}`);
     if (campaign.status !== CampaignStatus.PendingApproval) {
@@ -975,6 +1099,14 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
   }
 
   async cancelCampaign(id: string, actor?: string, reason?: string): Promise<StoredCampaign> {
+    return this.withCampaignLock(id, () => this.cancelCampaignNow(id, actor, reason));
+  }
+
+  private async cancelCampaignNow(
+    id: string,
+    actor?: string,
+    reason?: string,
+  ): Promise<StoredCampaign> {
     const campaign = this.campaigns.get(id);
     if (!campaign) throw new Error(`Campaign not found: ${id}`);
     if (

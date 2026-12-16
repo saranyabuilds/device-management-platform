@@ -1,6 +1,7 @@
 import { Route } from '@angular/router';
 import { authChildGuard, authGuard } from './core/auth/auth.guard';
 import { AdminShellComponent } from './layout/admin-shell/admin-shell.component';
+import { AlertsPageComponent } from './pages/alerts/alerts-page.component';
 import { AuditLogsPageComponent } from './pages/audit-logs/audit-logs-page.component';
 import { DashboardPageComponent } from './pages/dashboard/dashboard-page.component';
 import { DeviceProfilePageComponent } from './pages/devices/device-profile-page.component';
@@ -24,6 +25,12 @@ export const appRoutes: Route[] = [
     children: [
       { path: '', pathMatch: 'full', redirectTo: 'dashboard' },
       { path: 'dashboard', component: DashboardPageComponent, title: 'Dashboard' },
+      {
+        path: 'alerts',
+        component: AlertsPageComponent,
+        title: 'Alerts',
+        data: { permission: 'TELEMETRY_READ' },
+      },
       {
         path: 'devices',
         component: DevicesPageComponent,
@@ -64,7 +71,7 @@ export const appRoutes: Route[] = [
         path: 'users',
         component: UsersPageComponent,
         title: 'Users',
-        data: { permission: 'ROLE_MANAGE' },
+        data: { permission: 'USER_READ' },
       },
       {
         path: 'audit-logs',

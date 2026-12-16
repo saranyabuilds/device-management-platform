@@ -11,7 +11,9 @@ import com.devicemanagement.deviceapi.persistence.DeviceRepository;
 import com.devicemanagement.deviceapi.service.DeviceCertificateStatus;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import com.devicemanagement.deviceapi.audit.AuditTrail;
 import java.security.PublicKey;
+import java.util.Map;
 import java.security.cert.CertificateEncodingException;
 import java.security.cert.X509Certificate;
 import java.time.Clock;
@@ -43,18 +45,21 @@ public class DeviceCertificateService {
   private final DeviceCertificateRevocationRepository revocationRepository;
   private final DeviceRegistrationProperties registrationProperties;
   private final Clock clock;
+  private final AuditTrail auditTrail;
 
   public DeviceCertificateService(
       DeviceCertificateAuthority authority,
       DeviceRepository deviceRepository,
       DeviceCertificateRevocationRepository revocationRepository,
       DeviceRegistrationProperties registrationProperties,
-      Clock clock) {
+      Clock clock,
+      AuditTrail auditTrail) {
     this.authority = authority;
     this.deviceRepository = deviceRepository;
     this.revocationRepository = revocationRepository;
     this.registrationProperties = registrationProperties;
     this.clock = clock;
+    this.auditTrail = auditTrail;
   }
 
   /** Publishes the revocation list at startup and daily, before the published one expires. */
@@ -77,6 +82,7 @@ public class DeviceCertificateService {
   public DeviceCertificateResponse issue(String serialNumber, String publicKeyPem) {
     PublicKey publicKey = parsePublicKey(publicKeyPem);
     DeviceEntity device = lockDevice(serialNumber);
+    String previous = device.getCertificateId();
     boolean replaced = revokeCurrent(device, "SUPERSEDED");
     X509Certificate certificate = applyNewCertificate(device, publicKey);
     deviceRepository.save(device);
@@ -89,6 +95,10 @@ public class DeviceCertificateService {
         device.getCertificateId(),
         device.getSerialNumber(),
         replaced ? " (previous certificate revoked)" : "");
+    if (replaced) {
+      auditTrail.record(
+          certificateEvent(device, "CERTIFICATE_REVOKED", Map.of("certificateId", previous, "reason", "SUPERSEDED")));
+    }
     return new DeviceCertificateResponse(
         metadataOf(device), DeviceCertificateAuthority.pem(certificate), authority.caCertificatePem());
   }
@@ -104,6 +114,11 @@ public class DeviceCertificateService {
     revocationRepository.flush();
     publishRevocationList();
     log.info("Revoked certificate {} of device {}", device.getCertificateId(), device.getSerialNumber());
+    auditTrail.record(
+        certificateEvent(
+            device,
+            "CERTIFICATE_REVOKED",
+            Map.of("certificateId", device.getCertificateId(), "reason", "REVOKED")));
     return metadataOf(device);
   }
 
@@ -125,7 +140,25 @@ public class DeviceCertificateService {
     device.setCertificateStatus(DeviceCertificateStatus.ISSUED.name());
     device.setCertificatePem(DeviceCertificateAuthority.pem(certificate));
     device.setUpdatedAt(LocalDateTime.now(clock).truncatedTo(ChronoUnit.MICROS));
+    auditTrail.record(
+        certificateEvent(
+            device,
+            "CERTIFICATE_ISSUED",
+            Map.of(
+                "certificateId", device.getCertificateId(),
+                "expiresAt", device.getCertificateExpiresAt().toString())));
     return certificate;
+  }
+
+  private static AuditTrail.Event certificateEvent(
+      DeviceEntity device, String action, Map<String, ?> details) {
+    return new AuditTrail.Event(
+        AuditTrail.SOURCE_DEVICE,
+        action,
+        "device",
+        device.getSerialNumber(),
+        device.getSerialNumber(),
+        details);
   }
 
   /** The public key of the device's valid (issued, unexpired) certificate, if it has one. */

@@ -1,0 +1,230 @@
+# Platform stack for the end-to-end tests (tools/e2e). Started by tools/e2e/run.sh:
+#   docker compose -f tools/e2e/compose.yaml -p dmp-e2e up -d --build --wait
+#
+# Throwaway: no named containers, no persistent volumes worth keeping, and its own host ports
+# (18080, 13001, 13002, 13010) on localhost only, so it can run beside the local development
+# stack. Secrets here are test values, never used anywhere else.
+name: dmp-e2e
+
+x-database-url: &database-url postgresql://dmp:e2e-postgres-password@postgres:5432/device_management
+x-jwt-secret: &jwt-secret e2e-only-jwt-secret-at-least-32-bytes-long
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: device_management
+      POSTGRES_USER: dmp
+      POSTGRES_PASSWORD: e2e-postgres-password
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U dmp -d device_management']
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  kafka:
+    image: confluentinc/cp-kafka:7.6.1
+    environment:
+      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: 'true'
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_HEAP_OPTS: -Xms256m -Xmx512m
+    healthcheck:
+      test: ['CMD-SHELL', 'kafka-topics --bootstrap-server localhost:9092 --list >/dev/null 2>&1']
+      interval: 10s
+      timeout: 10s
+      retries: 18
+      start_period: 20s
+
+  minio:
+    image: bitnamilegacy/minio:2025.5.24
+    environment:
+      MINIO_ROOT_USER: firmware
+      MINIO_ROOT_PASSWORD: e2e-minio-password
+      # Enables the server-side encryption firmware-api asks for.
+      MINIO_KMS_SECRET_KEY: e2e-key:bXNlY3JldGtleW1zZWNyZXRrZXltc2VjcmV0a2V5MTI=
+      MINIO_DEFAULT_BUCKETS: firmware-artifacts
+
+  device-api:
+    build:
+      context: ../../services/device-api
+    image: dmp-device-api:e2e
+    environment:
+      POSTGRES_URL: jdbc:postgresql://postgres:5432/device_management
+      POSTGRES_USER: dmp
+      POSTGRES_PASSWORD: e2e-postgres-password
+      REDIS_URL: redis://redis:6379
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      JWT_SECRET: *jwt-secret
+      DEVICE_CA_KEY_DIR: /var/lib/device-api/ca
+      DEVICE_CA_PUBLISH_DIR: /var/lib/device-api/ca-public
+      DEVICE_CA_BROKER_HOSTNAMES: mqtt
+      ADMIN_USER_PASSWORD: E2e-Admin-Password-1
+      OPERATOR_USER_PASSWORD: E2e-Operator-Password-1
+      VIEWER_USER_PASSWORD: E2e-Viewer-Password-1
+      # Copy audit events to the shared trail quickly, so the tests need not wait long.
+      APP_AUDIT_RELAY_INTERVAL: 1s
+      JAVA_TOOL_OPTIONS: -Xmx512m
+    volumes:
+      - device_ca_public:/var/lib/device-api/ca-public
+    ports:
+      - '127.0.0.1:18080:8080'
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080 &&
+          printf "GET /actuator/health HTTP/1.0\r\n\r\n" >&3 && grep -q UP <&3'
+      interval: 5s
+      timeout: 5s
+      retries: 60
+      start_period: 20s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+
+  mqtt:
+    image: eclipse-mosquitto:2.0
+    restart: unless-stopped
+    entrypoint: ['/entrypoint.sh']
+    environment:
+      MQTT_FIRMWARE_API_PASSWORD: e2e-mqtt-firmware
+      MQTT_TELEMETRY_API_PASSWORD: e2e-mqtt-telemetry
+      MQTT_EXPORTER_PASSWORD: e2e-mqtt-exporter
+      MQTT_HEALTHCHECK_PASSWORD: e2e-mqtt-healthcheck
+    volumes:
+      - ../../infra/mosquitto/config:/mosquitto/config:ro
+      - ../../infra/mosquitto/entrypoint.sh:/entrypoint.sh:ro
+      - device_ca_public:/mosquitto/ca:ro
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - mosquitto_pub -h localhost -p 1883 -u healthcheck -P e2e-mqtt-healthcheck -t dmp/healthcheck -m ok >/dev/null 2>&1
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    depends_on:
+      device-api:
+        condition: service_healthy
+
+  firmware-api:
+    build:
+      context: ../..
+      dockerfile: apps/firmware-api/Dockerfile
+    image: dmp-firmware-api:e2e
+    environment:
+      FIRMWARE_DATABASE_URL: *database-url
+      CAMPAIGN_DATABASE_URL: *database-url
+      S3_ENDPOINT: http://minio:9000
+      AWS_REGION: us-east-1
+      AWS_ACCESS_KEY_ID: firmware
+      AWS_SECRET_ACCESS_KEY: e2e-minio-password
+      FIRMWARE_S3_BUCKET: firmware-artifacts
+      MQTT_BROKER_URL: mqtt://mqtt:1883
+      MQTT_USERNAME: firmware-api
+      MQTT_PASSWORD: e2e-mqtt-firmware
+      DEVICE_REGISTRY_URL: http://device-api:8080
+      JWT_SECRET: *jwt-secret
+      DEVICE_REGISTRY_EMAIL: admin@example.com
+      DEVICE_REGISTRY_PASSWORD: E2e-Admin-Password-1
+    ports:
+      - '127.0.0.1:13001:3001'
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:3001/health || exit 1']
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mqtt:
+        condition: service_healthy
+      minio:
+        condition: service_started
+      device-api:
+        condition: service_healthy
+
+  telemetry-api:
+    build:
+      context: ../..
+      dockerfile: apps/telemetry-api/Dockerfile
+    image: dmp-telemetry-api:e2e
+    environment:
+      TELEMETRY_DATABASE_URL: *database-url
+      MQTT_BROKER_URL: mqtt://mqtt:1883
+      MQTT_USERNAME: telemetry-api
+      MQTT_PASSWORD: e2e-mqtt-telemetry
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      KAFKAJS_NO_PARTITIONER_WARNING: '1'
+      JWT_SECRET: *jwt-secret
+    ports:
+      - '127.0.0.1:13002:3002'
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:3002/health || exit 1']
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mqtt:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+
+  # Five virtual devices. Updates to 2.2.0 always fail, so a campaign to it pauses and rolls back.
+  device-simulator:
+    build:
+      context: ../..
+      dockerfile: tools/device-simulator/Dockerfile
+    image: dmp-device-simulator:e2e
+    command:
+      - --count=5
+      - --model=SENSOR-HUB-X1
+      - --firmware-version=1.0.0
+      - --serial-prefix=E2E
+      - --fail-versions=2.2.0
+      - --install-time=1s-2s
+      - --telemetry-interval=2s
+      - --heartbeat-interval=5s
+    environment:
+      OTA_AGENT_BROKER_URL: mqtts://mqtt:8883
+      OTA_AGENT_DEVICE_API_URL: http://device-api:8080
+      OTA_AGENT_FIRMWARE_API_URL: http://firmware-api:3001
+      OTA_AGENT_EMAIL: operator@example.com
+      OTA_AGENT_PASSWORD: E2e-Operator-Password-1
+    ports:
+      - '127.0.0.1:13010:3010'
+    depends_on:
+      device-api:
+        condition: service_healthy
+      firmware-api:
+        condition: service_healthy
+      mqtt:
+        condition: service_healthy
+
+volumes:
+  device_ca_public:

@@ -5,10 +5,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.devicemanagement.deviceapi.dto.DeviceCreateRequest;
 import com.devicemanagement.deviceapi.dto.DeviceHeartbeatRequest;
 import com.devicemanagement.deviceapi.dto.DeviceResponse;
+import com.devicemanagement.deviceapi.security.AuthSessionService;
 import com.devicemanagement.deviceapi.security.AuthenticatedUser;
 import com.devicemanagement.deviceapi.security.Permission;
 import com.devicemanagement.deviceapi.security.RoleDefinition;
 import com.devicemanagement.deviceapi.security.RoleManagementService;
+import com.devicemanagement.deviceapi.security.TokenPair;
 import com.devicemanagement.deviceapi.security.UserAuthenticationService;
 import com.devicemanagement.deviceapi.service.DeviceService;
 import java.time.Instant;
@@ -19,8 +21,9 @@ import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
 
 /**
- * Boots the application twice against the same database to prove that devices, custom roles
- * and role assignments survive a restart (previously they lived in memory).
+ * Boots the application twice against the same database to prove that devices, custom roles,
+ * role assignments, users and sign-in sessions survive a restart (previously they lived in
+ * memory).
  */
 class PersistenceAcrossRestartIntegrationTest {
 
@@ -30,8 +33,9 @@ class PersistenceAcrossRestartIntegrationTest {
           + ";MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH;DB_CLOSE_DELAY=-1";
 
   @Test
-  void devicesRolesAndAssignmentsSurviveRestart() {
+  void devicesRolesAssignmentsUsersAndSessionsSurviveRestart() {
     DeviceResponse registered;
+    TokenPair session;
     try (ConfigurableApplicationContext firstRun = start()) {
       DeviceService devices = firstRun.getBean(DeviceService.class);
       registered =
@@ -45,6 +49,8 @@ class PersistenceAcrossRestartIntegrationTest {
           .getBean(RoleManagementService.class)
           .createRole("Demo user", "Demo access", Set.of(Permission.DEVICE_READ, Permission.AUDIT_READ));
       firstRun.getBean(UserAuthenticationService.class).assignRoles("operator", Set.of("demo user"));
+      firstRun.getBean(UserAuthenticationService.class).setPassword("viewer", "Changed-Passw0rd!");
+      session = firstRun.getBean(AuthSessionService.class).login("viewer@example.com", "Changed-Passw0rd!");
     }
 
     try (ConfigurableApplicationContext secondRun = start()) {
@@ -68,6 +74,12 @@ class PersistenceAcrossRestartIntegrationTest {
       assertThat(operator.roles()).containsExactly("DEMO_USER");
       assertThat(roles.permissionsForRoles(operator.roles()))
           .containsExactlyInAnyOrder(Permission.DEVICE_READ, Permission.AUDIT_READ);
+
+      // The changed password is kept (configuration does not overwrite it), and the session
+      // started before the restart can be renewed.
+      AuthSessionService sessions = secondRun.getBean(AuthSessionService.class);
+      assertThat(sessions.login("viewer@example.com", "Changed-Passw0rd!").user().id()).isEqualTo("viewer");
+      assertThat(sessions.refresh(session.refreshToken()).user().id()).isEqualTo("viewer");
     }
   }
 

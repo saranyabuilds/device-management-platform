@@ -2,6 +2,15 @@ global:
   scrape_interval: 15s
   evaluation_interval: 15s
 
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets:
+            - alertmanager:9093
+
 scrape_configs:
   - job_name: prometheus
     static_configs:
@@ -17,6 +26,22 @@ scrape_configs:
           - device-api:8080
         labels:
           service: device-api
+
+  - job_name: firmware-api
+    metrics_path: /metrics
+    static_configs:
+      - targets:
+          - firmware-api:3001
+        labels:
+          service: firmware-api
+
+  - job_name: telemetry-api
+    metrics_path: /metrics
+    static_configs:
+      - targets:
+          - telemetry-api:3002
+        labels:
+          service: telemetry-api
 
   - job_name: kafka
     static_configs:

@@ -13,6 +13,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import org.junit.jupiter.api.Test;
+import com.devicemanagement.deviceapi.audit.AuditTrail;
 import org.mockito.Mockito;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase;
@@ -35,6 +36,7 @@ class DeviceServiceImplTest {
             registrationProperties,
             new DeviceHeartbeatProperties("devices/{serialNumber}/heartbeat", Duration.ofMinutes(5), false),
             Mockito.mock(DeviceCertificateService.class),
+            Mockito.mock(AuditTrail.class),
             clock);
 
     service.createDevice(

@@ -9,12 +9,18 @@ import { randomUUID } from 'crypto';
 import { Pool } from 'pg';
 import { currentActor, requestContext } from '@device-management-platform/auth';
 
-export type AuditSource = 'firmware' | 'campaign' | 'signing-key' | 'audit';
+/**
+ * Where an event comes from. 'access' (sign-ins, users, roles) and 'device' (registration,
+ * certificates) are written by device-api, which copies them into this table from its outbox.
+ */
+export type AuditSource = 'firmware' | 'campaign' | 'signing-key' | 'audit' | 'access' | 'device';
 
 export const AUDIT_SOURCES: readonly AuditSource[] = [
   'firmware',
   'campaign',
   'signing-key',
+  'access',
+  'device',
   'audit',
 ];
 
@@ -80,8 +86,8 @@ export const MAX_PAGE_SIZE = 200;
 export const MAX_EXPORT_ROWS = 10_000;
 
 /**
- * The platform audit trail for compliance review: who did what to which firmware, campaign or
- * signing key, and when. Stored in one append-only table (a trigger refuses updates and deletes),
+ * The platform audit trail for compliance review: who did what to which firmware, campaign,
+ * signing key, user, role or device, and when. Stored in one append-only table (a trigger refuses updates and deletes),
  * so deleting a campaign or firmware build keeps its history.
  */
 @Injectable()

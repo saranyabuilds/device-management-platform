@@ -1,0 +1,6 @@
+# Used when ALERT_WEBHOOK_URL is empty: alerts are kept and shown in Alertmanager and
+# Prometheus, but sent nowhere.
+route:
+  receiver: none
+receivers:
+  - name: none

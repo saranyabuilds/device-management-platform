@@ -2,55 +2,89 @@ import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/commo
 import mqtt, { MqttClient } from 'mqtt';
 import { Kafka, Consumer, Producer } from 'kafkajs';
 import { Pool } from 'pg';
+import {
+  AlertNotifier,
+  AlertQuery,
+  AlertService,
+  DeviceAlert,
+  MemoryAlertStore,
+  PostgresAlertStore,
+} from './alerts';
+import {
+  MemoryTelemetryStore,
+  PostgresTelemetryStore,
+  Presence,
+  TelemetryRecord,
+  TelemetryStore,
+} from './telemetry-store';
+import { countFleetFrom, telemetryMessages } from './telemetry-metrics';
 
-export interface TelemetryRecord {
-  id: string;
-  deviceId: string;
-  timestamp: string;
-  battery?: number;
-  temperatureCelsius?: number;
-  signalStrengthDbm?: number;
-  memoryUsagePercent?: number;
-  cpuUsagePercent?: number;
-  uptimeSeconds?: number;
-  firmwareVersion?: string;
-  status?: string;
-}
+export type { TelemetryRecord } from './telemetry-store';
 
 const KAFKA_SOURCE = 'telemetry-api';
+const KAFKA_RETRY_MS = 15_000;
+const RECENT_LIMIT = 50;
+
+/** An active alert as the fleet summary lists it. */
+export interface HealthAlert {
+  readonly id: string;
+  readonly deviceId: string;
+  readonly severity: DeviceAlert['severity'];
+  readonly reason: string;
+  readonly status: DeviceAlert['status'];
+  readonly openedAt: string;
+}
+
+/**
+ * The fleet view: ingests heartbeats and readings (MQTT, Kafka, HTTP), keeps each device's
+ * latest state and history, and opens and resolves health alerts. With TELEMETRY_DATABASE_URL
+ * everything is in PostgreSQL, so any number of copies can run behind the load balancer and a
+ * restart loses nothing; without it, state is kept in memory (tests, quick local runs).
+ */
 @Injectable()
 export class TelemetryService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(TelemetryService.name);
-  private readonly records = new Map<string, TelemetryRecord[]>();
-  /** Latest known value of every metric per device (heartbeats carry no battery, etc.). */
-  private readonly latestState = new Map<string, TelemetryRecord>();
-  /** When the platform last heard a heartbeat from each device (server clock). */
-  private readonly lastHeartbeatAt = new Map<string, number>();
   /** A device counts as online if it sent a heartbeat within this window. */
   private readonly onlineWindowMs =
     Number(process.env.TELEMETRY_ONLINE_WINDOW_SECONDS ?? 90) * 1000;
-  /** Recent history kept in memory per device; the full history is in Postgres. */
-  private readonly maxMemoryRecords = Number(process.env.TELEMETRY_MEMORY_RECORDS ?? 1_000);
-  /** The newest readings across the fleet, newest first, kept as they arrive so the summary
-   * does not have to sort every stored record. */
-  private readonly recent: TelemetryRecord[] = [];
-  private static readonly RECENT_LIMIT = 50;
   private readonly retentionDays = Number(process.env.TELEMETRY_RETENTION_DAYS ?? 30);
+  private readonly alertRetentionDays = Number(process.env.ALERT_RETENTION_DAYS ?? 90);
+  private store: TelemetryStore = new MemoryTelemetryStore(
+    Number(process.env.TELEMETRY_MEMORY_RECORDS ?? 1_000),
+  );
+  private alerts = new AlertService(new MemoryAlertStore(), new AlertNotifier());
   private mqttClient: MqttClient | null = null;
   private kafkaProducer: Producer | null = null;
   private kafkaConsumer: Consumer | null = null;
+  private kafkaRetryTimer: NodeJS.Timeout | null = null;
+  private destroyed = false;
   private pool: Pool | null = null;
   private retentionTimer: NodeJS.Timeout | null = null;
 
   async onModuleInit(): Promise<void> {
+    countFleetFrom(async () => {
+      const summary = await this.getSummary();
+      const alertsBySeverity: Record<string, number> = {};
+      for (const alert of summary.healthAlerts) {
+        alertsBySeverity[alert.severity] = (alertsBySeverity[alert.severity] ?? 0) + 1;
+      }
+      return {
+        online: summary.onlineDeviceCount,
+        offline: summary.offlineDeviceCount,
+        alertsBySeverity,
+      };
+    });
     await this.initializeDatabase();
     await this.initializeMqtt();
-    await this.initializeKafka();
+    // Kafka only shares events with other consumers: start without it and keep trying.
+    void this.startKafka();
     this.retentionTimer = setInterval(() => void this.applyRetention(), 60 * 60 * 1000);
   }
 
   onModuleDestroy(): void {
+    this.destroyed = true;
     if (this.retentionTimer) clearInterval(this.retentionTimer);
+    if (this.kafkaRetryTimer) clearTimeout(this.kafkaRetryTimer);
     this.mqttClient?.end(true);
     void this.kafkaConsumer?.disconnect();
     void this.kafkaProducer?.disconnect();
@@ -67,18 +101,13 @@ export class TelemetryService implements OnModuleInit, OnModuleDestroy {
       ssl:
         process.env.TELEMETRY_DATABASE_SSL === 'true' ? { rejectUnauthorized: false } : undefined,
     });
-    await this.pool.query(`
-      CREATE TABLE IF NOT EXISTS device_telemetry (
-        id TEXT PRIMARY KEY,
-        device_id TEXT NOT NULL,
-        timestamp TIMESTAMPTZ NOT NULL,
-        firmware_version TEXT,
-        status TEXT,
-        payload JSONB NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS device_telemetry_device_timestamp_idx
-        ON device_telemetry(device_id, timestamp DESC);
-    `);
+    const store = new PostgresTelemetryStore(this.pool);
+    const alertStore = new PostgresAlertStore(this.pool);
+    await store.initialize();
+    await alertStore.initialize();
+    this.store = store;
+    this.alerts = new AlertService(alertStore, new AlertNotifier());
+    this.logger.log('Telemetry state and alerts are kept in PostgreSQL');
   }
 
   private async initializeMqtt(): Promise<void> {
@@ -97,8 +126,22 @@ export class TelemetryService implements OnModuleInit, OnModuleDestroy {
       });
       client.once('connect', () => {
         this.mqttClient = client;
-        client.subscribe('devices/+/telemetry', { qos: 1 });
-        client.subscribe('devices/+/heartbeat', { qos: 1 });
+        // Shared subscriptions: with several copies of telemetry-api, the broker hands each
+        // message to one of them. MQTT_SHARED_GROUP= (empty) subscribes plainly.
+        const group = process.env.MQTT_SHARED_GROUP ?? 'telemetry-api';
+        for (const topic of ['devices/+/telemetry', 'devices/+/heartbeat']) {
+          client.subscribe(
+            group ? `$share/${group}/${topic}` : topic,
+            { qos: 1 },
+            (error, granted) => {
+              // The broker refuses a subscription (for example by its access rules) with QoS 128.
+              if (error || granted?.some((grant) => grant.qos === 128))
+                this.logger.error(
+                  `Failed to subscribe to ${topic}: ${error?.message ?? 'refused by the broker'}`,
+                );
+            },
+          );
+        }
         client.on('message', (topic, message) => {
           void this.ingestMqttTopic(topic, message);
         });
@@ -123,13 +166,28 @@ export class TelemetryService implements OnModuleInit, OnModuleDestroy {
       return;
     }
 
-    await this.ingest({
-      deviceId,
-      kind,
-      timestamp:
-        typeof payload.timestamp === 'string' ? payload.timestamp : new Date().toISOString(),
-      payload,
-    });
+    await this.ingest(
+      {
+        deviceId,
+        kind,
+        timestamp:
+          typeof payload.timestamp === 'string' ? payload.timestamp : new Date().toISOString(),
+        payload,
+      },
+      { source: 'mqtt' },
+    );
+  }
+
+  private async startKafka(): Promise<void> {
+    try {
+      await this.initializeKafka();
+    } catch (error) {
+      if (this.destroyed) return;
+      this.logger.warn(
+        `Kafka not available, retrying in ${KAFKA_RETRY_MS / 1000} s: ${(error as Error).message}`,
+      );
+      this.kafkaRetryTimer = setTimeout(() => void this.startKafka(), KAFKA_RETRY_MS);
+    }
   }
 
   private async initializeKafka(): Promise<void> {
@@ -142,18 +200,34 @@ export class TelemetryService implements OnModuleInit, OnModuleDestroy {
       return;
     }
 
+    const topic = process.env.TELEMETRY_KAFKA_TOPIC ?? 'device.telemetry';
     const kafka = new Kafka({ clientId: 'telemetry-api', brokers });
-    this.kafkaProducer = kafka.producer();
-    this.kafkaConsumer = kafka.consumer({
+    const producer = kafka.producer();
+    const consumer = kafka.consumer({
       groupId: process.env.TELEMETRY_KAFKA_GROUP_ID ?? 'telemetry-api',
     });
-    await this.kafkaProducer.connect();
-    await this.kafkaConsumer.connect();
-    await this.kafkaConsumer.subscribe({
-      topic: process.env.TELEMETRY_KAFKA_TOPIC ?? 'device.telemetry',
-      fromBeginning: false,
-    });
-    await this.kafkaConsumer.run({
+    try {
+      // On a new cluster the topic does not exist yet, and subscribing to it would fail.
+      const admin = kafka.admin();
+      await admin.connect();
+      try {
+        if (!(await admin.listTopics()).includes(topic)) {
+          await admin.createTopics({ topics: [{ topic }], waitForLeaders: true });
+        }
+      } finally {
+        await admin.disconnect();
+      }
+      await producer.connect();
+      await consumer.connect();
+      await consumer.subscribe({ topic, fromBeginning: false });
+    } catch (error) {
+      await Promise.allSettled([producer.disconnect(), consumer.disconnect()]);
+      throw error;
+    }
+    this.kafkaProducer = producer;
+    this.kafkaConsumer = consumer;
+    this.logger.log(`Kafka connected; sharing telemetry on ${topic}`);
+    await consumer.run({
       eachMessage: async ({ message }) => {
         if (!message.value) return;
         // Records this service published were already ingested when they arrived.
@@ -189,7 +263,7 @@ export class TelemetryService implements OnModuleInit, OnModuleDestroy {
       timestamp?: string;
       payload: Record<string, unknown>;
     },
-    options: { fromKafka?: boolean } = {},
+    options: { fromKafka?: boolean; source?: 'mqtt' | 'http' } = {},
   ): Promise<TelemetryRecord> {
     const record: TelemetryRecord = {
       id: `${event.deviceId}-${event.timestamp ?? Date.now()}`,
@@ -205,125 +279,108 @@ export class TelemetryService implements OnModuleInit, OnModuleDestroy {
       status: stringValue(event.payload.status),
     };
 
-    const history = this.records.get(record.deviceId) ?? [];
-    history.push(record);
-    if (history.length > this.maxMemoryRecords) history.shift();
-    this.records.set(record.deviceId, history);
-    this.addToRecent(record);
-
-    const previous = this.latestState.get(record.deviceId);
-    const merged: TelemetryRecord = { ...previous, ...definedFields(record) } as TelemetryRecord;
-    this.latestState.set(record.deviceId, merged);
-
-    if (record.status === 'OFFLINE') {
-      this.lastHeartbeatAt.delete(record.deviceId);
-    } else if (event.kind === 'heartbeat' || record.status === 'ONLINE') {
-      this.lastHeartbeatAt.set(record.deviceId, Date.now());
-    }
-
-    if (this.pool) {
-      await this.pool.query(
-        `
-        INSERT INTO device_telemetry (id, device_id, timestamp, firmware_version, status, payload)
-        VALUES ($1, $2, $3, $4, $5, $6)
-        ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload
-      `,
-        [
-          record.id,
-          record.deviceId,
-          record.timestamp,
-          record.firmwareVersion ?? null,
-          record.status ?? null,
-          record,
-        ],
+    const presence: Presence =
+      record.status === 'OFFLINE'
+        ? 'offline'
+        : event.kind === 'heartbeat' || record.status === 'ONLINE'
+          ? 'seen'
+          : 'unchanged';
+    const state = await this.store.save(record, presence);
+    telemetryMessages.inc({
+      kind: event.kind ?? 'telemetry',
+      source: options.fromKafka ? 'kafka' : (options.source ?? 'http'),
+    });
+    await this.alerts
+      .evaluate(record.deviceId, state.state)
+      .catch((error: Error) =>
+        this.logger.warn(`Alert check failed for ${record.deviceId}: ${error.message}`),
       );
-    }
 
     // Republishing a record that came from Kafka would feed it straight back to this consumer.
+    // The record is already stored; a Kafka outage must not lose it or fail the request.
     if (this.kafkaProducer && !options.fromKafka) {
-      await this.kafkaProducer.send({
-        topic: process.env.TELEMETRY_KAFKA_TOPIC ?? 'device.telemetry',
-        messages: [
-          {
-            key: record.deviceId,
-            value: JSON.stringify(record),
-            headers: { source: KAFKA_SOURCE },
-          },
-        ],
-      });
+      await this.kafkaProducer
+        .send({
+          topic: process.env.TELEMETRY_KAFKA_TOPIC ?? 'device.telemetry',
+          messages: [
+            {
+              key: record.deviceId,
+              value: JSON.stringify(record),
+              headers: { source: KAFKA_SOURCE },
+            },
+          ],
+        })
+        .catch((error: Error) =>
+          this.logger.warn(`Could not share telemetry on Kafka: ${error.message}`),
+        );
     }
 
     return record;
   }
 
-  private addToRecent(record: TelemetryRecord): void {
-    let index = 0;
-    while (index < this.recent.length && this.recent[index].timestamp > record.timestamp) index++;
-    if (index >= TelemetryService.RECENT_LIMIT) return;
-    this.recent.splice(index, 0, record);
-    if (this.recent.length > TelemetryService.RECENT_LIMIT) this.recent.pop();
+  async getDeviceHistory(deviceId: string, limit = 100): Promise<TelemetryRecord[]> {
+    const bounded = Math.min(1_000, Math.max(1, Math.floor(Number(limit) || 100)));
+    return this.store.history(deviceId, bounded);
   }
 
-  getDeviceHistory(deviceId: string, limit = 100): TelemetryRecord[] {
-    return (this.records.get(deviceId) ?? []).slice(-Math.max(1, limit)).reverse();
-  }
-
-  getSummary(): {
+  async getSummary(): Promise<{
     onlineDeviceCount: number;
     offlineDeviceCount: number;
     totalDevicesReporting: number;
     firmwareDistribution: Record<string, number>;
-    healthAlerts: Array<{ deviceId: string; severity: 'WARNING' | 'CRITICAL'; reason: string }>;
+    healthAlerts: HealthAlert[];
     recentTelemetry: TelemetryRecord[];
-  } {
-    const latest = this.latestState;
-    const now = Date.now();
+  }> {
+    const [states, active, recentTelemetry] = await Promise.all([
+      this.store.deviceStates(),
+      this.alerts.list({ status: 'active', limit: 500 }),
+      this.store.recent(RECENT_LIMIT),
+    ]);
+
     let onlineDeviceCount = 0;
-    for (const deviceId of latest.keys()) {
-      const seen = this.lastHeartbeatAt.get(deviceId);
-      if (seen !== undefined && now - seen <= this.onlineWindowMs) onlineDeviceCount += 1;
-    }
-
     const firmwareDistribution: Record<string, number> = {};
-    for (const record of latest.values()) {
-      const firmware = record.firmwareVersion ?? 'unknown';
+    for (const { state, heartbeatAgeMs } of states) {
+      if (heartbeatAgeMs !== null && heartbeatAgeMs <= this.onlineWindowMs) onlineDeviceCount += 1;
+      const firmware = state.firmwareVersion ?? 'unknown';
       firmwareDistribution[firmware] = (firmwareDistribution[firmware] ?? 0) + 1;
-    }
-
-    const healthAlerts: Array<{
-      deviceId: string;
-      severity: 'WARNING' | 'CRITICAL';
-      reason: string;
-    }> = [];
-    for (const [deviceId, record] of latest) {
-      if ((record.battery ?? 100) < 20)
-        healthAlerts.push({ deviceId, severity: 'CRITICAL', reason: 'Battery below 20%' });
-      else if ((record.battery ?? 100) < 30)
-        healthAlerts.push({ deviceId, severity: 'WARNING', reason: 'Battery below 30%' });
-      if ((record.temperatureCelsius ?? 0) > 75)
-        healthAlerts.push({ deviceId, severity: 'CRITICAL', reason: 'Temperature above 75C' });
-      if ((record.cpuUsagePercent ?? 0) > 90)
-        healthAlerts.push({ deviceId, severity: 'WARNING', reason: 'CPU usage above 90%' });
-      if ((record.memoryUsagePercent ?? 0) > 90)
-        healthAlerts.push({ deviceId, severity: 'WARNING', reason: 'Memory usage above 90%' });
     }
 
     return {
       onlineDeviceCount,
-      offlineDeviceCount: latest.size - onlineDeviceCount,
-      totalDevicesReporting: latest.size,
+      offlineDeviceCount: states.length - onlineDeviceCount,
+      totalDevicesReporting: states.length,
       firmwareDistribution,
-      healthAlerts,
-      recentTelemetry: [...this.recent],
+      healthAlerts: active.map(({ id, deviceId, severity, reason, status, openedAt }) => ({
+        id,
+        deviceId,
+        severity,
+        reason,
+        status,
+        openedAt,
+      })),
+      recentTelemetry,
     };
   }
 
+  listAlerts(query: AlertQuery): Promise<DeviceAlert[]> {
+    return this.alerts.list(query);
+  }
+
+  acknowledgeAlert(id: string, by: string, note: string | null): Promise<DeviceAlert | null> {
+    return this.alerts.acknowledge(id, by, note);
+  }
+
+  resolveAlert(id: string, by: string, note: string | null): Promise<DeviceAlert | null> {
+    return this.alerts.resolve(id, by, note);
+  }
+
   private async applyRetention(): Promise<void> {
-    if (!this.pool) return;
-    await this.pool.query(
-      `DELETE FROM device_telemetry WHERE timestamp < NOW() - ($1 * INTERVAL '1 day')`,
-      [this.retentionDays],
-    );
+    try {
+      await this.store.deleteOlderThan(this.retentionDays);
+      await this.alerts.deleteResolvedOlderThan(this.alertRetentionDays);
+    } catch (error) {
+      this.logger.warn(`Retention cleanup failed: ${(error as Error).message}`);
+    }
   }
 }
 
@@ -337,10 +394,4 @@ function numberValue(value: unknown): number | undefined {
 
 function stringValue(value: unknown): string | undefined {
   return typeof value === 'string' ? value : undefined;
-}
-
-function definedFields(record: TelemetryRecord): Partial<TelemetryRecord> {
-  return Object.fromEntries(
-    Object.entries(record).filter(([, value]) => value !== undefined),
-  ) as Partial<TelemetryRecord>;
 }

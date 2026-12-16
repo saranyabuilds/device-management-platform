@@ -14,6 +14,7 @@ cat <<'EOF'
 Open on this laptop:
   Grafana                http://localhost:13000
   Prometheus             http://localhost:19090
+  Alertmanager           http://localhost:19093
   Jaeger                 http://localhost:26686
   Device control page    http://localhost:13010
 Press Ctrl+C to close the tunnel.
@@ -22,5 +23,6 @@ EOF
 exec gcloud --project "$PROJECT" compute ssh "$VM" --zone "$ZONE" -- -N \
   -L 13000:localhost:3000 \
   -L 19090:localhost:9090 \
+  -L 19093:localhost:9093 \
   -L 26686:localhost:16686 \
   -L 13010:localhost:3010

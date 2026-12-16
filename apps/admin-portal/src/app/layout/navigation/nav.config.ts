@@ -6,6 +6,12 @@ export const ADMIN_NAV_GROUPS: readonly NavGroup[] = [
     items: [
       { label: 'Dashboard', icon: 'space_dashboard', route: '/dashboard' },
       { label: 'Devices', icon: 'devices_other', route: '/devices', permission: 'DEVICE_READ' },
+      {
+        label: 'Alerts',
+        icon: 'notifications_active',
+        route: '/alerts',
+        permission: 'TELEMETRY_READ',
+      },
     ],
   },
   {
@@ -23,7 +29,7 @@ export const ADMIN_NAV_GROUPS: readonly NavGroup[] = [
   {
     label: 'Administration',
     items: [
-      { label: 'Users', icon: 'group', route: '/users', permission: 'ROLE_MANAGE' },
+      { label: 'Users', icon: 'group', route: '/users', permission: 'USER_READ' },
       { label: 'Audit Logs', icon: 'fact_check', route: '/audit-logs', permission: 'AUDIT_READ' },
       { label: 'Settings', icon: 'settings', route: '/settings' },
     ],

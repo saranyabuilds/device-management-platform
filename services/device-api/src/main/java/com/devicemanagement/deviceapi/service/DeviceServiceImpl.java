@@ -21,6 +21,7 @@ import com.devicemanagement.deviceapi.exception.DuplicateDeviceException;
 import com.devicemanagement.deviceapi.persistence.DeviceEntity;
 import com.devicemanagement.deviceapi.persistence.DeviceRepository;
 import jakarta.persistence.criteria.Predicate;
+import com.devicemanagement.deviceapi.audit.AuditTrail;
 import java.security.PublicKey;
 import java.time.Clock;
 import java.time.Instant;
@@ -29,8 +30,10 @@ import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
 import java.util.regex.Pattern;
 import lombok.extern.slf4j.Slf4j;
@@ -73,17 +76,20 @@ public class DeviceServiceImpl implements DeviceService {
   private final DeviceHeartbeatProperties heartbeatProperties;
   private final DeviceCertificateService certificateService;
   private final Clock clock;
+  private final AuditTrail auditTrail;
 
   public DeviceServiceImpl(
       DeviceRepository deviceRepository,
       DeviceRegistrationProperties registrationProperties,
       DeviceHeartbeatProperties heartbeatProperties,
       DeviceCertificateService certificateService,
+      AuditTrail auditTrail,
       Clock clock) {
     this.deviceRepository = deviceRepository;
     this.registrationProperties = registrationProperties;
     this.heartbeatProperties = heartbeatProperties;
     this.certificateService = certificateService;
+    this.auditTrail = auditTrail;
     this.clock = clock;
   }
 
@@ -132,6 +138,15 @@ public class DeviceServiceImpl implements DeviceService {
     }
 
     DeviceResponse response = toResponse(device);
+    Map<String, Object> details = new LinkedHashMap<>();
+    details.put("model", device.getDeviceModel());
+    details.put("firmwareVersion", device.getFirmwareVersion());
+    details.put("customerId", device.getCustomerId());
+    details.put("withCertificate", publicKey != null);
+    auditTrail.record(
+        new AuditTrail.Event(
+            AuditTrail.SOURCE_DEVICE, "REGISTERED", "device", normalizedSerialNumber,
+            normalizedSerialNumber, details));
     log.info(
         "Device registered successfully with serialNumber={} certificateId={}",
         normalizedSerialNumber,

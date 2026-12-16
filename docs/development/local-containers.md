@@ -9,7 +9,8 @@ The local Compose stack starts shared infrastructure for development:
 - EMQX secure MQTT broker
 - Loki log store
 - Promtail log shipper
-- Prometheus metrics store
+- Prometheus metrics store and alert rules
+- Alertmanager, which sends Prometheus alerts to `ALERT_WEBHOOK_URL`
 - Jaeger trace store and UI
 - Grafana with a preconfigured Loki datasource
 
@@ -66,6 +67,7 @@ docker compose down -v
 | EMQX Dashboard       | `emqx:18083`          | `http://localhost:${EMQX_DASHBOARD_PORT:-18083}` |
 | Loki                 | `loki:3100`           | `http://localhost:${LOKI_PORT:-3100}`            |
 | Prometheus           | `prometheus:9090`     | `http://localhost:${PROMETHEUS_PORT:-9090}`      |
+| Alertmanager         | `alertmanager:9093`   | `http://localhost:${ALERTMANAGER_PORT:-9093}`    |
 | Jaeger UI            | `jaeger:16686`        | `http://localhost:${JAEGER_UI_PORT:-16686}`      |
 | OTLP gRPC            | `jaeger:4317`         | `localhost:${OTEL_GRPC_PORT:-4317}`              |
 | OTLP HTTP            | `jaeger:4318`         | `http://localhost:${OTEL_HTTP_PORT:-4318}`       |
@@ -361,14 +363,22 @@ The local stack includes Prometheus, Kafka exporter, MQTT exporter, and Grafana
 dashboard provisioning:
 
 ```bash
-docker compose up -d prometheus kafka-exporter mqtt-exporter grafana
+docker compose up -d prometheus alertmanager kafka-exporter mqtt-exporter grafana
 docker compose --profile apps up -d --build device-api
 ```
 
 Prometheus is available at `http://localhost:9090`. Grafana is available at
 `http://localhost:3000` with `Prometheus` and `Loki` datasources provisioned.
-The `Device API Service Health` dashboard is loaded from
-`infra/observability/grafana/dashboards/device-api-service-health.json`.
+Dashboards are loaded from `infra/observability/grafana/dashboards`: Platform
+Services, Device API Service Health, OTA Campaign Health and Kafka.
+
+Prometheus also scrapes `firmware-api:3001/metrics` and `telemetry-api:3002/metrics`
+and evaluates the rules in `infra/observability/prometheus/alerts.yml`. When those
+services run from source on the host rather than in a container, their targets
+show as down (and `ServiceDown` fires in Alertmanager); their metrics are still
+at `http://localhost:3001/metrics` and `http://localhost:3002/metrics`. Set
+`ALERT_WEBHOOK_URL` in `.env` to have Alertmanager post firing alerts to a Slack
+or Teams incoming webhook.
 
 Useful PromQL examples:
 

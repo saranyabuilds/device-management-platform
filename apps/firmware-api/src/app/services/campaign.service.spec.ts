@@ -46,8 +46,18 @@ describe('CampaignService', () => {
           useValue: {
             initialize: jest.fn(),
             findAll: jest.fn().mockResolvedValue([]),
+            find: jest.fn().mockResolvedValue(null),
             save: jest.fn(),
             delete: jest.fn(),
+            // As without a database: no row locks, and this copy always runs the scheduler.
+            isEnabled: jest.fn().mockReturnValue(false),
+            withLock: jest.fn((_id: string, operation: (stored: undefined) => Promise<unknown>) =>
+              operation(undefined),
+            ),
+            asSchedulerLeader: jest.fn(async (work: () => Promise<void>) => {
+              await work();
+              return true;
+            }),
           },
         },
       ],

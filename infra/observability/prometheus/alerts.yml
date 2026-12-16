@@ -1,0 +1,81 @@
+# Platform alerts, evaluated by Prometheus and sent by Alertmanager to the chat webhook
+# (ALERT_WEBHOOK_URL). Device health alerts (battery, temperature...) are raised by
+# telemetry-api itself; these cover the platform. Thresholds are described in
+# docs/architecture/design-overview.md ("Alerting").
+groups:
+  - name: services
+    rules:
+      - alert: ServiceDown
+        expr: up{job=~"device-api|firmware-api|telemetry-api|mqtt|kafka"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: '{{ $labels.job }} is not answering Prometheus'
+          description: 'No metrics from {{ $labels.instance }} for 2 minutes.'
+
+      - alert: HighServerErrorRate
+        expr: |
+          sum by (application) (rate(http_server_requests_seconds_count{status=~"5.."}[5m]))
+            / sum by (application) (rate(http_server_requests_seconds_count[5m])) > 0.05
+          and sum by (application) (rate(http_server_requests_seconds_count[5m])) > 0.1
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: '{{ $labels.application }}: more than 5% of requests fail'
+          description: '{{ $value | humanizePercentage }} of requests answered 5xx over 5 minutes.'
+
+      - alert: SlowRequests
+        expr: |
+          histogram_quantile(0.95,
+            sum by (le, application) (rate(http_server_requests_seconds_bucket{uri!~"UNKNOWN|/actuator.*"}[5m]))) > 1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: '{{ $labels.application }}: p95 latency above 1 s'
+          description: 'p95 has been {{ $value | humanizeDuration }} for 10 minutes.'
+
+  - name: fleet
+    rules:
+      - alert: NoDevicesConnected
+        expr: sum(broker_clients_connected) <= 3
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: 'No devices are connected to the MQTT broker'
+          description: 'Only the services are connected (3 or fewer clients) for 5 minutes.'
+
+      - alert: FleetMostlyOffline
+        expr: |
+          sum(telemetry_devices{state="online"}) / sum(telemetry_devices) < 0.5
+          and sum(telemetry_devices) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'More than half of the devices are offline'
+          description: 'Only {{ $value | humanizePercentage }} of reporting devices sent a heartbeat recently.'
+
+      - alert: OtaUpdatesFailing
+        expr: |
+          sum(increase(ota_device_results_total{rollback="false", status=~"FAILED|PERMANENTLY_FAILED"}[15m])) >= 3
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'OTA updates are failing'
+          description: '{{ $value }} devices reported a failed update in the last 15 minutes.'
+
+  - name: messaging
+    rules:
+      - alert: KafkaConsumerLag
+        expr: sum by (consumergroup) (kafka_consumergroup_lag) > 1000
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Kafka consumer group {{ $labels.consumergroup }} is falling behind'
+          description: '{{ $value }} messages waiting for 10 minutes.'

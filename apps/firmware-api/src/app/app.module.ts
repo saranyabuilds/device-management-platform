@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { AccessControlModule } from '@device-management-platform/auth';
+import { MetricsModule } from '@device-management-platform/observability';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { FirmwareController } from './controllers/firmware.controller';
@@ -17,7 +18,7 @@ import { AuditController } from './controllers/audit.controller';
 
 @Module({
   // Every route needs a device-api access token unless marked @Public() (see libs/auth).
-  imports: [AccessControlModule],
+  imports: [AccessControlModule, MetricsModule.forApplication('firmware-api')],
   controllers: [AppController, FirmwareController, CampaignController, AuditController],
   providers: [
     AppService,

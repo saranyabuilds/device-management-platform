@@ -25,6 +25,8 @@ import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
+import com.devicemanagement.deviceapi.persistence.UserRepository;
+import com.devicemanagement.deviceapi.security.ActiveUserTokenValidator;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
@@ -79,7 +81,7 @@ public class SecurityConfig {
         .authorizeHttpRequests(
             authorize ->
                 authorize
-                    .requestMatchers("/api/v1/auth/me")
+                    .requestMatchers("/api/v1/auth/me", "/api/v1/auth/password")
                     .authenticated()
                     .requestMatchers("/api/v1/auth/**")
                     .permitAll()
@@ -122,13 +124,15 @@ public class SecurityConfig {
   }
 
   @Bean
-  JwtDecoder jwtDecoder(AuthProperties authProperties) {
+  JwtDecoder jwtDecoder(AuthProperties authProperties, UserRepository userRepository) {
     NimbusJwtDecoder decoder = NimbusJwtDecoder.withSecretKey(jwtSecretKey(authProperties)).build();
     JwtTimestampValidator timestampValidator =
         new JwtTimestampValidator(authProperties.jwt().clockSkew());
     OAuth2TokenValidator<Jwt> validator =
         new DelegatingOAuth2TokenValidator<>(
-            new JwtIssuerValidator(authProperties.jwt().issuer()), timestampValidator);
+            new JwtIssuerValidator(authProperties.jwt().issuer()),
+            timestampValidator,
+            new ActiveUserTokenValidator(userRepository));
     decoder.setJwtValidator(validator);
     return decoder;
   }
