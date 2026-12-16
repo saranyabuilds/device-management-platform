@@ -1,11 +1,13 @@
 package com.devicemanagement.deviceapi.pki;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.devicemanagement.deviceapi.TestKeys;
 import com.devicemanagement.deviceapi.config.DeviceRegistrationProperties;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermission;
 import java.security.cert.X509Certificate;
 import java.time.Clock;
@@ -93,6 +95,59 @@ class DeviceCertificateAuthorityTest {
     clock.set(Instant.parse("2026-12-07T01:00:00Z"));
     authority.publishRevocationList(one);
     assertThat(Files.readString(crl)).as("past half its validity: renewed").isNotEqualTo(second);
+  }
+
+  @Test
+  void refusesToStartANewCaWhenTheCertificateIsThereButTheKeyIsNot() throws Exception {
+    start();
+    Files.delete(dir.resolve("ca/ca.key"));
+
+    assertThatThrownBy(this::start)
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("its key is missing");
+  }
+
+  @Test
+  void refusesAKeyThatDoesNotBelongToTheCaCertificate() throws Exception {
+    start();
+    Path other = dir.resolve("other");
+    new DeviceCertificateAuthority(
+            new DeviceCaProperties(other.resolve("ca"), other.resolve("public"), List.of("mqtt"), null, null),
+            new DeviceRegistrationProperties(null, null),
+            Clock.systemUTC())
+        .initialize();
+    Files.copy(other.resolve("ca/ca.key"), dir.resolve("ca/ca.key"), StandardCopyOption.REPLACE_EXISTING);
+
+    assertThatThrownBy(this::start)
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("does not belong to");
+  }
+
+  @Test
+  void listsDevicesToDisconnectAndForgetsRequestsAfterAnHour() throws Exception {
+    MutableClock clock = new MutableClock(Instant.parse("2026-12-01T00:00:00Z"));
+    DeviceCertificateAuthority authority =
+        new DeviceCertificateAuthority(
+            new DeviceCaProperties(dir.resolve("ca"), dir.resolve("public"), List.of("mqtt"), null, null),
+            new DeviceRegistrationProperties(null, null),
+            clock);
+    authority.initialize();
+    Path file = dir.resolve("public/disconnect.txt");
+
+    authority.requestDisconnect(List.of("SN-OLD"));
+    clock.set(Instant.parse("2026-12-01T00:30:00Z"));
+    authority.requestDisconnect(List.of("SN-A", "SN-B"));
+    assertThat(Files.readAllLines(file))
+        .containsExactly(
+            Instant.parse("2026-12-01T00:00:00Z").toEpochMilli() + " SN-OLD",
+            clock.millis() + " SN-A",
+            clock.millis() + " SN-B");
+
+    clock.set(Instant.parse("2026-12-01T01:15:00Z"));
+    authority.requestDisconnect(List.of("SN-C"));
+    assertThat(Files.readAllLines(file))
+        .extracting(line -> line.split(" ")[1])
+        .containsExactly("SN-A", "SN-B", "SN-C");
   }
 
   private static final class MutableClock extends Clock {

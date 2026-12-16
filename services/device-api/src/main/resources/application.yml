@@ -103,6 +103,9 @@ app:
       broker-hostnames: ${DEVICE_CA_BROKER_HOSTNAMES:localhost,mqtt}
       crl-validity: ${DEVICE_CA_CRL_VALIDITY:7d}
       device-token-max-lifetime: ${DEVICE_TOKEN_MAX_LIFETIME:10m}
+      kms:
+        # A Cloud KMS key version for the CA key; empty keeps the key in a file in key-dir.
+        key-version: ${DEVICE_CA_KMS_KEY:}
     heartbeat:
       mqtt-topic: ${DEVICE_HEARTBEAT_TOPIC:devices/{serialNumber}/heartbeat}
       timeout: ${DEVICE_HEARTBEAT_TIMEOUT:5m}

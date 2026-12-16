@@ -16,3 +16,6 @@ topic read $SYS/#
 
 user healthcheck
 topic write dmp/healthcheck
+
+# Created by entrypoint.sh to disconnect revoked devices; it needs no topics.
+user session-admin

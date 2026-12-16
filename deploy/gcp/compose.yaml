@@ -50,11 +50,14 @@ services:
       REDIS_URL: redis://redis:6379
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET}
-      # Device certificate authority: the CA key stays in device_ca; device_ca_public is shared
-      # with the broker (CA certificate, revocation list, broker TLS certificate).
+      # Device certificate authority: the CA certificate stays in device_ca and the CA key in
+      # Cloud KMS (a file in device_ca when DEVICE_CA_KMS_KEY is empty); device_ca_public is shared
+      # with the broker (CA certificate, revocation list, broker TLS certificate, disconnect list).
       DEVICE_CA_KEY_DIR: /var/lib/device-api/ca
       DEVICE_CA_PUBLISH_DIR: /var/lib/device-api/ca-public
       DEVICE_CA_BROKER_HOSTNAMES: mqtt
+      # The CA key in Cloud KMS (set by deploy.sh); the server's service account may sign with it.
+      DEVICE_CA_KMS_KEY: ${DEVICE_CA_KMS_KEY:-}
       # The portal is served from this address; browsers send it as the Origin of API calls.
       APP_CORS_ALLOWED_ORIGINS: https://${SITE_HOST}
       ADMIN_USER_PASSWORD: ${ADMIN_USER_PASSWORD:?set ADMIN_USER_PASSWORD}

@@ -2,7 +2,7 @@
 #   docker compose -f tools/e2e/compose.yaml -p dmp-e2e up -d --build --wait
 #
 # Throwaway: no named containers, no persistent volumes worth keeping, and its own host ports
-# (18080, 13001, 13002, 13010) on localhost only, so it can run beside the local development
+# (18080, 13001, 13002, 13010, 18883) on localhost only, so it can run beside the local development
 # stack. Secrets here are test values, never used anywhere else.
 name: dmp-e2e
 
@@ -115,10 +115,14 @@ services:
       MQTT_TELEMETRY_API_PASSWORD: e2e-mqtt-telemetry
       MQTT_EXPORTER_PASSWORD: e2e-mqtt-exporter
       MQTT_HEALTHCHECK_PASSWORD: e2e-mqtt-healthcheck
+      MQTT_CRL_CHECK_SECONDS: '2'
     volumes:
       - ../../infra/mosquitto/config:/mosquitto/config:ro
       - ../../infra/mosquitto/entrypoint.sh:/entrypoint.sh:ro
       - device_ca_public:/mosquitto/ca:ro
+    # The device listener, for the revocation test's own devices.
+    ports:
+      - '127.0.0.1:18883:8883'
     healthcheck:
       test:
         - CMD-SHELL

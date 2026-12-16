@@ -15,6 +15,9 @@
 #   MACHINE_TYPE  [e2-standard-2]  2 vCPUs, 8 GB memory
 #   DISK_SIZE     [30GB]
 #   DOMAIN        your own domain instead of <ip>.sslip.io (first run only)
+#   CA_KMS        [on]  keep the device CA key in Cloud KMS (device-ca-kms.sh); off keeps a key
+#                       file on the server
+#   CA_KMS_PROTECTION [hsm]  or software
 set -euo pipefail
 
 if ! command -v gcloud >/dev/null 2>&1; then
@@ -45,6 +48,17 @@ exists() { "${GC[@]}" "$@" >/dev/null 2>&1; }
 log "Project $PROJECT, server $VM in $ZONE"
 "${GC[@]}" services enable compute.googleapis.com
 
+CA_KMS="${CA_KMS:-on}"
+CA_SCRIPT="$(dirname "${BASH_SOURCE[0]}")/device-ca-kms.sh"
+export PROJECT REGION ZONE VM
+SERVICE_ACCOUNT_OPTIONS=()
+if [[ "$CA_KMS" == on ]]; then
+  log "Preparing Cloud KMS for the device CA key"
+  "$CA_SCRIPT" account
+  SERVICE_ACCOUNT_OPTIONS=(--service-account "$VM-device-ca@$PROJECT.iam.gserviceaccount.com"
+    --scopes cloud-platform)
+fi
+
 if ! exists compute addresses describe "$ADDRESS_NAME" --region "$REGION"; then
   log "Reserving a static IP address (the site address stays the same after a restart)"
   "${GC[@]}" compute addresses create "$ADDRESS_NAME" --region "$REGION"
@@ -65,7 +79,7 @@ if ! exists compute instances describe "$VM" --zone "$ZONE"; then
     --zone "$ZONE" --machine-type "$MACHINE" \
     --image-family ubuntu-2404-lts-amd64 --image-project ubuntu-os-cloud \
     --boot-disk-size "$DISK" --boot-disk-type pd-balanced \
-    --address "$IP" --tags "$NETWORK_TAG"
+    --address "$IP" --tags "$NETWORK_TAG" ${SERVICE_ACCOUNT_OPTIONS[@]+"${SERVICE_ACCOUNT_OPTIONS[@]}"}
 elif [[ "$("${GC[@]}" compute instances describe "$VM" --zone "$ZONE" --format='value(status)')" != RUNNING ]]; then
   log "Starting the stopped server"
   "${GC[@]}" compute instances start "$VM" --zone "$ZONE"
@@ -80,6 +94,17 @@ for attempt in $(seq 1 30); do
   fi
   sleep 10
 done
+
+DEVICE_CA_KMS_KEY=""
+if [[ "$CA_KMS" == on ]]; then
+  log "Device CA key in Cloud KMS"
+  DEVICE_CA_KMS_KEY=$("$CA_SCRIPT" key | sed -n 's/^DEVICE_CA_KMS_KEY=//p' | tail -1)
+  if [[ -z "$DEVICE_CA_KMS_KEY" ]]; then
+    echo "Could not set up the device CA key in Cloud KMS" >&2
+    exit 1
+  fi
+  echo "Key version: $DEVICE_CA_KMS_KEY"
+fi
 
 log "Copying the code (files tracked by git, plus new files that are not ignored)"
 WORK_DIR="$(mktemp -d)"
@@ -98,5 +123,5 @@ log "Running setup on the server"
   rm -rf $REMOTE_DIR.new && mkdir $REMOTE_DIR.new
   tar -xzf dmp-demo.tgz -C $REMOTE_DIR.new --warning=no-unknown-keyword
   rm -rf $REMOTE_DIR && mv $REMOTE_DIR.new $REMOTE_DIR && rm dmp-demo.tgz
-  DOMAIN='${DOMAIN:-}' bash $REMOTE_DIR/deploy/gcp/setup.sh
+  DOMAIN='${DOMAIN:-}' DEVICE_CA_KMS_KEY='$DEVICE_CA_KMS_KEY' bash $REMOTE_DIR/deploy/gcp/setup.sh
 "

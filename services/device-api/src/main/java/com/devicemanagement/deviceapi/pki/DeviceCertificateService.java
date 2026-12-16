@@ -21,6 +21,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import lombok.extern.slf4j.Slf4j;
@@ -88,6 +89,8 @@ public class DeviceCertificateService {
     deviceRepository.save(device);
     if (replaced) {
       revocationRepository.flush();
+      // A session opened with the old certificate is closed; the device reconnects with the new one.
+      authority.requestDisconnect(List.of(device.getSerialNumber()));
       publishRevocationList();
     }
     log.info(
@@ -112,6 +115,7 @@ public class DeviceCertificateService {
     }
     deviceRepository.save(device);
     revocationRepository.flush();
+    authority.requestDisconnect(List.of(device.getSerialNumber()));
     publishRevocationList();
     log.info("Revoked certificate {} of device {}", device.getCertificateId(), device.getSerialNumber());
     auditTrail.record(

@@ -17,6 +17,7 @@ import java.security.GeneralSecurityException;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.PrivateKey;
+import java.security.Signature;
 import java.security.PublicKey;
 import java.security.SecureRandom;
 import java.security.cert.X509CRL;
@@ -27,10 +28,12 @@ import java.security.spec.ECGenParameterSpec;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Date;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 import lombok.extern.slf4j.Slf4j;
@@ -58,16 +61,16 @@ import org.bouncycastle.openssl.jcajce.JcaPEMWriter;
 import org.bouncycastle.openssl.jcajce.JcaPKCS8Generator;
 import org.bouncycastle.operator.ContentSigner;
 import org.bouncycastle.operator.OperatorCreationException;
-import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
-import org.bouncycastle.asn1.pkcs.PrivateKeyInfo;
 import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 /**
  * The certificate authority for devices. It signs one client certificate per device (CN = serial
  * number), which the MQTT broker checks on every connection, and publishes what the broker needs
  * into {@code publishDir}: the CA certificate, the revocation list and the broker's own TLS
- * certificate. The CA key is created on first start and kept in {@code keyDir}.
+ * certificate. The CA certificate is kept in {@code keyDir}; the CA key is in Cloud KMS
+ * ({@link CloudKmsCaKeyStore}) or, for development, a file beside it ({@link FileCaKeyStore}).
  */
 @Slf4j
 @Component
@@ -77,9 +80,10 @@ public class DeviceCertificateAuthority {
   public static final String CRL_FILE = "crl.pem";
   public static final String BROKER_CERTIFICATE_FILE = "broker.crt";
   public static final String BROKER_KEY_FILE = "broker.key";
+  /** Devices whose sessions the broker should close: "{@code <epoch ms> <serial>}" per line. */
+  public static final String DISCONNECT_FILE = "disconnect.txt";
 
-  private static final String CA_KEY_FILE = "ca.key";
-  private static final String SIGNATURE_ALGORITHM = "SHA256withECDSA";
+  private static final Duration DISCONNECT_REQUESTS_KEPT = Duration.ofHours(1);
   private static final Duration CA_VALIDITY = Duration.ofDays(3650);
   private static final Duration BROKER_CERTIFICATE_VALIDITY = Duration.ofDays(365);
   private static final Duration RENEW_BEFORE = Duration.ofDays(30);
@@ -88,17 +92,29 @@ public class DeviceCertificateAuthority {
   private final DeviceCaProperties properties;
   private final DeviceRegistrationProperties registrationProperties;
   private final Clock clock;
+  private final CaKeyStore keyStore;
 
-  private PrivateKey caKey;
+  private CaSigningKey caKey;
   private X509Certificate caCertificate;
 
+  /** With the CA key in a file in the key folder (development and tests). */
   public DeviceCertificateAuthority(
       DeviceCaProperties properties,
       DeviceRegistrationProperties registrationProperties,
       Clock clock) {
+    this(properties, registrationProperties, clock, new FileCaKeyStore(properties.keyDir()));
+  }
+
+  @Autowired
+  public DeviceCertificateAuthority(
+      DeviceCaProperties properties,
+      DeviceRegistrationProperties registrationProperties,
+      Clock clock,
+      CaKeyStore keyStore) {
     this.properties = properties;
     this.registrationProperties = registrationProperties;
     this.clock = clock;
+    this.keyStore = keyStore;
   }
 
   @PostConstruct
@@ -162,9 +178,8 @@ public class DeviceCertificateAuthority {
   /**
    * Publishes a revocation list naming these certificate serial numbers (hex), unless the
    * published list already names exactly these and is less than half way through its validity.
-   * The broker restarts whenever the file changes (to drop revoked devices), so it is rewritten
-   * only when needed, but always well before it expires: an expired list makes the broker refuse
-   * every device.
+   * The broker reloads whenever the file changes, so it is rewritten only when needed, but always
+   * well before it expires: an expired list makes the broker refuse every device.
    */
   public void publishRevocationList(Collection<RevokedCertificate> revoked) {
     try {
@@ -193,6 +208,38 @@ public class DeviceCertificateAuthority {
       log.info("Published device revocation list with {} entries", revoked.size());
     } catch (IOException | GeneralSecurityException | OperatorCreationException exception) {
       throw new IllegalStateException("Could not publish the revocation list", exception);
+    }
+  }
+
+  /**
+   * Asks the broker to close these devices' sessions once it has reloaded the next revocation
+   * list (call before publishing it). The broker reads {@link #DISCONNECT_FILE} when the list
+   * changes and disconnects the devices added since it last looked; requests older than an hour
+   * are dropped from the file.
+   */
+  public synchronized void requestDisconnect(Collection<String> serialNumbers) {
+    if (serialNumbers.isEmpty()) {
+      return;
+    }
+    Path file = properties.publishDir().resolve(DISCONNECT_FILE);
+    long now = clock.millis();
+    long cutoff = now - DISCONNECT_REQUESTS_KEPT.toMillis();
+    StringBuilder content = new StringBuilder();
+    try {
+      if (Files.exists(file)) {
+        for (String line : Files.readAllLines(file, StandardCharsets.US_ASCII)) {
+          String[] parts = line.trim().split(" ");
+          if (parts.length == 2 && parts[0].matches("\\d+") && Long.parseLong(parts[0]) >= cutoff) {
+            content.append(line.trim()).append('\n');
+          }
+        }
+      }
+      for (String serial : serialNumbers) {
+        content.append(now).append(' ').append(serial).append('\n');
+      }
+      writeAtomically(file, content.toString(), false);
+    } catch (IOException exception) {
+      throw new UncheckedIOException("Could not ask the broker to disconnect " + serialNumbers, exception);
     }
   }
 
@@ -276,16 +323,32 @@ public class DeviceCertificateAuthority {
 
   private void loadOrCreateCa()
       throws IOException, GeneralSecurityException, OperatorCreationException {
-    Path keyFile = properties.keyDir().resolve(CA_KEY_FILE);
     Path certificateFile = properties.keyDir().resolve(CA_CERTIFICATE_FILE);
-    if (Files.exists(keyFile) && Files.exists(certificateFile)) {
-      caKey = readPrivateKey(Files.readString(keyFile));
+    Optional<CaSigningKey> key = keyStore.load();
+    if (Files.exists(certificateFile)) {
       caCertificate = parseCertificate(Files.readString(certificateFile));
-      log.info("Loaded device CA {}", caCertificate.getSubjectX500Principal().getName());
+      // Never replace an existing CA silently: every device certificate would stop working.
+      if (key.isEmpty()) {
+        throw new IllegalStateException(
+            "The device CA certificate is in " + certificateFile + " but its key is missing ("
+                + keyStore.describe() + "). Restore the key, or set DEVICE_CA_KMS_KEY to the KMS key"
+                + " that holds it. To start a new CA instead, move ca.crt away: every device then"
+                + " needs a new certificate.");
+      }
+      if (!sameKey(caCertificate.getPublicKey(), key.get().publicKey())) {
+        throw new IllegalStateException(
+            "The device CA certificate in " + certificateFile + " does not belong to "
+                + keyStore.describe() + ". Import the CA's key into it (deploy/gcp/device-ca-kms.sh),"
+                + " or point DEVICE_CA_KMS_KEY at the right key version.");
+      }
+      caKey = key.get();
+      checkSigning();
+      log.info(
+          "Loaded device CA {} ({})", caCertificate.getSubjectX500Principal().getName(), keyStore.describe());
       return;
     }
 
-    KeyPair keyPair = newEcKeyPair();
+    caKey = key.isPresent() ? key.get() : keyStore.create();
     X500Name name =
         new X500NameBuilder(BCStyle.INSTANCE)
             .addRDN(BCStyle.O, "Device Management Platform")
@@ -299,7 +362,7 @@ public class DeviceCertificateAuthority {
             Date.from(now.minus(Duration.ofMinutes(5))),
             Date.from(now.plus(CA_VALIDITY)),
             name,
-            keyPair.getPublic());
+            caKey.publicKey());
     JcaX509ExtensionUtils extensions = new JcaX509ExtensionUtils();
     builder
         .addExtension(Extension.basicConstraints, true, new BasicConstraints(0))
@@ -308,16 +371,34 @@ public class DeviceCertificateAuthority {
         .addExtension(
             Extension.subjectKeyIdentifier,
             false,
-            extensions.createSubjectKeyIdentifier(keyPair.getPublic()));
-    caKey = keyPair.getPrivate();
-    caCertificate =
-        new JcaX509CertificateConverter()
-            .getCertificate(builder.build(new JcaContentSignerBuilder(SIGNATURE_ALGORITHM).build(caKey)));
-    writeAtomically(keyFile, pem(caKey), true);
+            extensions.createSubjectKeyIdentifier(caKey.publicKey()));
+    caCertificate = sign(builder);
     writeAtomically(certificateFile, pem(caCertificate), false);
     log.warn(
-        "Created a new device CA in {}. Back it up: devices trust only certificates it signs.",
+        "Created a new device CA ({}); its certificate is in {}. Devices trust only certificates it signs.",
+        keyStore.describe(),
         properties.keyDir());
+  }
+
+  /** Signs a test value and checks it, so a key the service cannot use stops it at startup. */
+  private void checkSigning() throws OperatorCreationException, GeneralSecurityException, IOException {
+    ContentSigner signer = signer();
+    byte[] probe = "device-ca-startup-check".getBytes(StandardCharsets.US_ASCII);
+    signer.getOutputStream().write(probe);
+    Signature verifier = Signature.getInstance("SHA256withECDSA");
+    verifier.initVerify(caCertificate.getPublicKey());
+    verifier.update(probe);
+    if (!verifier.verify(signer.getSignature())) {
+      throw new IllegalStateException("The device CA key's signatures do not verify");
+    }
+  }
+
+  /** The same EC key (same point), whatever provider produced each object. */
+  private static boolean sameKey(PublicKey a, PublicKey b) {
+    if (a instanceof ECPublicKey ecA && b instanceof ECPublicKey ecB) {
+      return ecA.getW().equals(ecB.getW());
+    }
+    return Arrays.equals(a.getEncoded(), b.getEncoded());
   }
 
   /** (Re)issues the broker's TLS certificate when missing, expiring, or for other names or CA. */
@@ -391,7 +472,7 @@ public class DeviceCertificateAuthority {
   }
 
   private ContentSigner signer() throws OperatorCreationException {
-    return new JcaContentSignerBuilder(SIGNATURE_ALGORITHM).build(caKey);
+    return caKey.signer();
   }
 
   private static KeyPair newEcKeyPair() throws GeneralSecurityException {
@@ -405,13 +486,7 @@ public class DeviceCertificateAuthority {
     return new BigInteger(159, RANDOM).setBit(158);
   }
 
-  private static PrivateKey readPrivateKey(String pem) throws IOException {
-    try (PEMParser parser = new PEMParser(new StringReader(pem))) {
-      return new JcaPEMKeyConverter().getPrivateKey((PrivateKeyInfo) parser.readObject());
-    }
-  }
-
-  private static void writeAtomically(Path target, String content, boolean ownerOnly)
+  static void writeAtomically(Path target, String content, boolean ownerOnly)
       throws IOException {
     Path temporary = Files.createTempFile(target.getParent(), "." + target.getFileName(), ".tmp");
     try {

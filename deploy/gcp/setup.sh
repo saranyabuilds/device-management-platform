@@ -7,6 +7,8 @@
 # Options (environment variables):
 #   DOMAIN=demo.example.com   use your own domain (its DNS must point at this server);
 #                             default <server-ip>.sslip.io, which needs no DNS setup
+#   DEVICE_CA_KMS_KEY=...     the Cloud KMS key version holding the device CA key (set by
+#                             deploy.sh through device-ca-kms.sh); saved in the secrets file
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -99,7 +101,40 @@ EOF
   sudo chmod 600 "$ENV_FILE"
 }
 
-setting() { sudo grep -E "^$1=" "$ENV_FILE" | head -1 | cut -d= -f2-; }
+setting() { sudo grep -E "^$1=" "$ENV_FILE" | head -1 | cut -d= -f2- || true; }
+
+# Sets NAME=VALUE in the secrets file, replacing an earlier value.
+save_setting() {
+  if sudo grep -q "^$1=" "$ENV_FILE"; then
+    sudo sed -i "s|^$1=.*|$1=$2|" "$ENV_FILE"
+  else
+    echo "$1=$2" | sudo tee -a "$ENV_FILE" >/dev/null
+  fi
+}
+
+save_ca_key_setting() {
+  if [[ -n "${DEVICE_CA_KMS_KEY:-}" && "$(setting DEVICE_CA_KMS_KEY)" != "$DEVICE_CA_KMS_KEY" ]]; then
+    log "Device CA key: Cloud KMS ($DEVICE_CA_KMS_KEY)"
+    save_setting DEVICE_CA_KMS_KEY "$DEVICE_CA_KMS_KEY"
+  fi
+}
+
+# Once device-api runs with the KMS key, the CA key file is no longer used: delete it, so the key
+# exists only in KMS. device-api starts only if the KMS key is the CA's key and signs correctly.
+retire_ca_key_file() {
+  local key_file=/var/lib/docker/volumes/dmp-demo_device_ca/_data/ca.key
+  if [[ -z "$(setting DEVICE_CA_KMS_KEY)" ]] || ! sudo test -f "$key_file"; then
+    return
+  fi
+  local logs
+  logs=$("${COMPOSE[@]}" logs device-api 2>/dev/null || true)
+  if ! grep -q "Loaded device CA .*(Cloud KMS key" <<<"$logs"; then
+    echo "device-api has not loaded the CA from Cloud KMS yet; keeping $key_file" >&2
+    return
+  fi
+  log "device-api signs with the KMS key; deleting the CA key file from the server"
+  sudo shred -u "$key_file"
+}
 
 start_platform() {
   log "Building images (the first run takes about 15 minutes)"
@@ -146,6 +181,8 @@ print_summary() {
  Grafana, Prometheus, Jaeger and the device control page are not public.
  Open them from your laptop with:  deploy/gcp/tunnel.sh
 
+ Device CA key:  $(if [[ -n "$(setting DEVICE_CA_KMS_KEY)" ]]; then echo "Cloud KMS, $(setting DEVICE_CA_KMS_KEY)"; else echo "file on this server (dmp-demo_device_ca volume)"; fi)
+
  Back up the firmware signing keys (firmware is unverifiable without them):
    sudo docker run --rm -v dmp-demo_firmware_keys:/keys:ro -v "\$PWD":/backup alpine \\
      tar czf /backup/signing-keys.tgz -C /keys .
@@ -157,6 +194,8 @@ install_docker
 add_swap
 create_secrets
 add_missing_secrets
+save_ca_key_setting
 start_platform
 wait_until_ready
+retire_ca_key_file
 print_summary
