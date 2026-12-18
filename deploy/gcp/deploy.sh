@@ -154,10 +154,34 @@ REPO_ROOT="$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
 log "Running setup on the server"
 # Unpack into a fresh folder so files deleted locally disappear on the server too. Secrets,
 # data and signing keys live outside this folder and are kept.
+# setup.sh runs detached on the server, writing to a log readable only by you, so a dropped IAP
+# connection (they do drop during long builds) does not stop it half-way; this follows the log
+# and reconnects until setup has finished.
 "${SSH[@]}" "$VM" --zone "$ZONE" --command "
   set -e
+  if pgrep -f '[d]eploy/gcp/setup.sh' >/dev/null; then echo 'setup.sh is already running' >&2; exit 1; fi
   rm -rf $REMOTE_DIR.new && mkdir $REMOTE_DIR.new
   tar -xzf dmp-demo.tgz -C $REMOTE_DIR.new --warning=no-unknown-keyword
   rm -rf $REMOTE_DIR && mv $REMOTE_DIR.new $REMOTE_DIR && rm dmp-demo.tgz
-  DOMAIN='${DOMAIN:-}' DEVICE_CA_KMS_KEY='$DEVICE_CA_KMS_KEY' bash $REMOTE_DIR/deploy/gcp/setup.sh
+  rm -f dmp-setup.exit && (umask 077 && : > dmp-setup.log)
+  DOMAIN='${DOMAIN:-}' DEVICE_CA_KMS_KEY='$DEVICE_CA_KMS_KEY' setsid nohup bash -c '
+    echo \$\$ > dmp-setup.pid
+    bash $REMOTE_DIR/deploy/gcp/setup.sh >> dmp-setup.log 2>&1
+    echo \$? > dmp-setup.exit' </dev/null >/dev/null 2>&1 &
+  sleep 1
 "
+SEEN=$(mktemp)
+trap 'rm -f "$SEEN"' EXIT
+while :; do
+  from=$(($(wc -l <"$SEEN") + 1))
+  "${SSH[@]}" "$VM" --zone "$ZONE" --command \
+    "tail -n +$from --pid=\$(cat dmp-setup.pid) -f dmp-setup.log" 2>/dev/null | tee -a "$SEEN" || true
+  status=$("${SSH[@]}" "$VM" --zone "$ZONE" --command "cat dmp-setup.exit 2>/dev/null || true" 2>/dev/null || true)
+  if [[ -n "$status" ]]; then break; fi
+  log "Connection to the server lost; setup goes on there, reconnecting"
+  sleep 10
+done
+if [[ "$status" != 0 ]]; then
+  echo "setup.sh failed (exit $status); its output is in ~/dmp-setup.log on the server" >&2
+  exit 1
+fi
