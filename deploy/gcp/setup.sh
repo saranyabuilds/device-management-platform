@@ -181,7 +181,7 @@ read_secret() {
   token=$(access_token)
   curl -fsS -H @<(printf 'Authorization: Bearer %s' "$token") \
     "https://secretmanager.googleapis.com/v1/$1/versions/latest:access" 2>/dev/null |
-    python3 -c 'import base64, json, sys; sys.stdout.write(base64.b64decode(json.load(sys.stdin)["payload"]["data"]).decode())' ||
+    python3 -c 'import base64, json, sys; sys.stdout.write(base64.b64decode(json.load(sys.stdin)["payload"]["data"]).decode())' 2>/dev/null ||
     true
 }
 
