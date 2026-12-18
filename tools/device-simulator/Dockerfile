@@ -29,7 +29,10 @@ ENV NODE_ENV=production
 ENV OTA_AGENT_CONTROL_HOST=0.0.0.0
 
 COPY --from=build /workspace/dist/tools/device-simulator ./
+# Only versions published at least 7 days ago: a just-published release (still propagating, or
+# a compromised publish not yet pulled) is never picked up.
 RUN npm install --omit=dev --no-audit --no-fund \
+    --before "$(date -u -d @$(($(date +%s) - 604800)) +%Y-%m-%dT%H:%M:%SZ)" \
   && mkdir -p /var/lib/device-simulator \
   && chown node:node /var/lib/device-simulator
 
