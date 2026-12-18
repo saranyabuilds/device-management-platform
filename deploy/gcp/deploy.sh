@@ -159,7 +159,10 @@ log "Running setup on the server"
 # and reconnects until setup has finished.
 "${SSH[@]}" "$VM" --zone "$ZONE" --command "
   set -e
-  if pgrep -f '[d]eploy/gcp/setup.sh' >/dev/null; then echo 'setup.sh is already running' >&2; exit 1; fi
+  if [ -f dmp-setup.pid ] && [ ! -f dmp-setup.exit ] && kill -0 \$(cat dmp-setup.pid) 2>/dev/null; then
+    echo 'setup.sh is already running' >&2
+    exit 1
+  fi
   rm -rf $REMOTE_DIR.new && mkdir $REMOTE_DIR.new
   tar -xzf dmp-demo.tgz -C $REMOTE_DIR.new --warning=no-unknown-keyword
   rm -rf $REMOTE_DIR && mv $REMOTE_DIR.new $REMOTE_DIR && rm dmp-demo.tgz
