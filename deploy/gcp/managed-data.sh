@@ -41,6 +41,16 @@ INCOMING=/opt/dmp-demo/incoming.env
 GC=(gcloud --project "$PROJECT" --quiet)
 log() { printf '\n==> %s\n' "$*" >&2; }
 exists() { "${GC[@]}" "$@" >/dev/null 2>&1; }
+# A new service account takes a few seconds to appear everywhere: retry for up to 2 minutes.
+retry() {
+  local attempt
+  for attempt in 1 2 3 4 5 6 7 8; do
+    if "$@"; then return 0; fi
+    echo "Retrying in 15 seconds ($attempt/8)" >&2
+    sleep 15
+  done
+  "$@"
+}
 on_server() { "${GC[@]}" compute ssh --tunnel-through-iap "$VM" --zone "$ZONE" --command "$1"; }
 
 # A setting from the server's secrets file (empty if missing), read without printing it.
@@ -114,15 +124,16 @@ firmware_bucket() {
     "${GC[@]}" iam service-accounts create "$VM-firmware-store" \
       --display-name "Firmware store for $VM" >&2
   fi
-  "${GC[@]}" storage buckets add-iam-policy-binding "gs://$BUCKET" \
+  retry "${GC[@]}" storage buckets add-iam-policy-binding "gs://$BUCKET" \
     --member "serviceAccount:$STORE_ACCOUNT" --role roles/storage.objectAdmin >/dev/null
   printf 'FIRMWARE_S3_BUCKET=%s\nS3_ENDPOINT=https://storage.googleapis.com\nS3_REGION=%s\nS3_SERVER_SIDE_ENCRYPTION=none\n' \
     "$BUCKET" "$REGION"
   # The HMAC secret is shown once: create a key only when the server has none.
   if [[ -n "$(server_setting S3_ACCESS_KEY_ID)" ]]; then return; fi
   log "Creating an HMAC key for $STORE_ACCOUNT"
-  "${GC[@]}" storage hmac create "$STORE_ACCOUNT" --format 'value(metadata.accessId,secret)' |
-    awk '{ printf "S3_ACCESS_KEY_ID=%s\nS3_SECRET_ACCESS_KEY=%s\n", $1, $2 }'
+  local key
+  key=$(retry "${GC[@]}" storage hmac create "$STORE_ACCOUNT" --format 'value(metadata.accessId,secret)')
+  awk '{ printf "S3_ACCESS_KEY_ID=%s\nS3_SECRET_ACCESS_KEY=%s\n", $1, $2 }' <<<"$key"
 }
 
 # --- Cloud SQL ----------------------------------------------------------------------------
