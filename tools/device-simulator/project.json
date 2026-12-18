@@ -10,15 +10,8 @@
       "outputs": ["{options.outputPath}"],
       "options": {
         "outputPath": "dist/tools/device-simulator",
-        "main": "tools/device-simulator/src/main.ts",
+        "main": "tools/device-simulator/src/ota-agent.ts",
         "tsConfig": "tools/device-simulator/tsconfig.lib.json"
-      }
-    },
-    "run": {
-      "executor": "nx:run-commands",
-      "dependsOn": ["build"],
-      "options": {
-        "command": "node dist/tools/device-simulator/src/main.js"
       }
     },
     "test": {

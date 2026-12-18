@@ -14,6 +14,32 @@ export interface TelemetryRecord {
   status?: string;
 }
 
+/** The numeric metrics kept as hourly aggregates. */
+export const ROLLUP_METRICS = [
+  'battery',
+  'temperatureCelsius',
+  'signalStrengthDbm',
+  'memoryUsagePercent',
+  'cpuUsagePercent',
+] as const;
+export type RollupMetric = (typeof ROLLUP_METRICS)[number];
+
+/** Minimum, average and maximum of one metric over an hour; null when no reading had it. */
+export interface MetricAggregate {
+  readonly min: number;
+  readonly avg: number;
+  readonly max: number;
+}
+
+/** One device's readings over one complete hour. */
+export interface HourlyTelemetry {
+  readonly deviceId: string;
+  /** Start of the hour (UTC), ISO 8601. */
+  readonly hour: string;
+  readonly samples: number;
+  readonly metrics: Partial<Record<RollupMetric, MetricAggregate>>;
+}
+
 /** What a reading says about the device's connection. */
 export type Presence = 'seen' | 'offline' | 'unchanged';
 
@@ -39,7 +65,25 @@ export interface TelemetryStore {
   /** The newest readings across the fleet, newest first. */
   recent(limit: number): Promise<TelemetryRecord[]>;
   deleteOlderThan(days: number): Promise<void>;
+  /**
+   * Aggregates every complete hour of raw readings into hourly rows. Idempotent: hours already
+   * rolled up are recomputed from what is still there, so late readings are counted.
+   */
+  rollUpHours(): Promise<void>;
+  /** A device's hourly aggregates in [from, to), oldest first. */
+  hourly(deviceId: string, from: Date, to: Date, limit: number): Promise<HourlyTelemetry[]>;
+  deleteHourlyOlderThan(days: number): Promise<void>;
 }
+
+/** Hours already rolled up are recomputed this far back, to count readings that arrived late. */
+const ROLLUP_LOOKBACK_HOURS = 2;
+const COLUMN: Record<RollupMetric, string> = {
+  battery: 'battery',
+  temperatureCelsius: 'temperature_celsius',
+  signalStrengthDbm: 'signal_strength_dbm',
+  memoryUsagePercent: 'memory_usage_percent',
+  cpuUsagePercent: 'cpu_usage_percent',
+};
 
 export class PostgresTelemetryStore implements TelemetryStore {
   constructor(private readonly pool: Pool) {}
@@ -58,6 +102,19 @@ export class PostgresTelemetryStore implements TelemetryStore {
         ON device_telemetry(device_id, timestamp DESC);
       CREATE INDEX IF NOT EXISTS device_telemetry_timestamp_idx
         ON device_telemetry(timestamp DESC);
+
+      CREATE TABLE IF NOT EXISTS device_telemetry_hourly (
+        device_id TEXT NOT NULL,
+        hour TIMESTAMPTZ NOT NULL,
+        samples INTEGER NOT NULL,
+        ${ROLLUP_METRICS.map((metric) => {
+          const c = COLUMN[metric];
+          return `${c}_min DOUBLE PRECISION, ${c}_avg DOUBLE PRECISION, ${c}_max DOUBLE PRECISION,`;
+        }).join('\n        ')}
+        PRIMARY KEY (device_id, hour)
+      );
+      CREATE INDEX IF NOT EXISTS device_telemetry_hourly_hour_idx
+        ON device_telemetry_hourly(hour);
 
       CREATE TABLE IF NOT EXISTS device_state (
         device_id TEXT PRIMARY KEY,
@@ -132,6 +189,88 @@ export class PostgresTelemetryStore implements TelemetryStore {
       [days],
     );
   }
+
+  async rollUpHours(): Promise<void> {
+    const columns = ROLLUP_METRICS.flatMap((metric) =>
+      ['min', 'avg', 'max'].map((fn) => `${COLUMN[metric]}_${fn}`),
+    );
+    const aggregates = ROLLUP_METRICS.flatMap((metric) =>
+      ['min', 'avg', 'max'].map((fn) => `${fn}((payload->>'${metric}')::double precision)`),
+    );
+    // From a little before the newest hour already rolled up (or everything on the first run)
+    // up to the start of the current, incomplete hour.
+    await this.pool.query(
+      `INSERT INTO device_telemetry_hourly (device_id, hour, samples, ${columns.join(', ')})
+       SELECT device_id, date_trunc('hour', timestamp), count(*), ${aggregates.join(', ')}
+       FROM device_telemetry
+       WHERE timestamp >= COALESCE(
+           (SELECT max(hour) FROM device_telemetry_hourly) - ($1 * INTERVAL '1 hour'),
+           '-infinity'::timestamptz)
+         AND timestamp < date_trunc('hour', NOW())
+       GROUP BY device_id, date_trunc('hour', timestamp)
+       ON CONFLICT (device_id, hour) DO UPDATE SET samples = EXCLUDED.samples,
+         ${columns.map((c) => `${c} = EXCLUDED.${c}`).join(', ')}`,
+      [ROLLUP_LOOKBACK_HOURS],
+    );
+  }
+
+  async hourly(deviceId: string, from: Date, to: Date, limit: number): Promise<HourlyTelemetry[]> {
+    const result = await this.pool.query(
+      `SELECT * FROM device_telemetry_hourly
+       WHERE device_id = $1 AND hour >= $2 AND hour < $3
+       ORDER BY hour LIMIT $4`,
+      [deviceId, from.toISOString(), to.toISOString(), limit],
+    );
+    return result.rows.map((row: Record<string, unknown>) => ({
+      deviceId: row['device_id'] as string,
+      hour: (row['hour'] as Date).toISOString(),
+      samples: Number(row['samples']),
+      metrics: Object.fromEntries(
+        ROLLUP_METRICS.filter((metric) => row[`${COLUMN[metric]}_avg`] !== null).map((metric) => [
+          metric,
+          {
+            min: Number(row[`${COLUMN[metric]}_min`]),
+            avg: Number(row[`${COLUMN[metric]}_avg`]),
+            max: Number(row[`${COLUMN[metric]}_max`]),
+          },
+        ]),
+      ),
+    }));
+  }
+
+  async deleteHourlyOlderThan(days: number): Promise<void> {
+    await this.pool.query(
+      `DELETE FROM device_telemetry_hourly WHERE hour < NOW() - ($1 * INTERVAL '1 day')`,
+      [days],
+    );
+  }
+}
+
+/** Aggregates readings into hourly rows, the same way the PostgreSQL store does. */
+export function rollUp(records: readonly TelemetryRecord[]): HourlyTelemetry[] {
+  const groups = new Map<string, TelemetryRecord[]>();
+  for (const record of records) {
+    const hour = new Date(record.timestamp);
+    hour.setUTCMinutes(0, 0, 0);
+    const key = `${record.deviceId}|${hour.toISOString()}`;
+    groups.set(key, [...(groups.get(key) ?? []), record]);
+  }
+  return Array.from(groups, ([key, group]) => {
+    const [deviceId, hour] = key.split('|');
+    const metrics: Partial<Record<RollupMetric, MetricAggregate>> = {};
+    for (const metric of ROLLUP_METRICS) {
+      const values = group
+        .map((record) => record[metric])
+        .filter((value): value is number => typeof value === 'number' && Number.isFinite(value));
+      if (values.length === 0) continue;
+      metrics[metric] = {
+        min: Math.min(...values),
+        avg: values.reduce((sum, value) => sum + value, 0) / values.length,
+        max: Math.max(...values),
+      };
+    }
+    return { deviceId, hour, samples: group.length, metrics };
+  }).sort((a, b) => a.hour.localeCompare(b.hour));
 }
 
 function toDeviceState(row: {
@@ -187,6 +326,25 @@ export class MemoryTelemetryStore implements TelemetryStore {
 
   async deleteOlderThan(): Promise<void> {
     // Memory is bounded per device already.
+  }
+
+  async rollUpHours(): Promise<void> {
+    // Computed from the kept readings when asked.
+  }
+
+  async hourly(deviceId: string, from: Date, to: Date, limit: number): Promise<HourlyTelemetry[]> {
+    const currentHour = new Date();
+    currentHour.setUTCMinutes(0, 0, 0);
+    return rollUp(this.records.get(deviceId) ?? [])
+      .filter((row) => {
+        const hour = Date.parse(row.hour);
+        return hour >= from.getTime() && hour < to.getTime() && hour < currentHour.getTime();
+      })
+      .slice(0, limit);
+  }
+
+  async deleteHourlyOlderThan(): Promise<void> {
+    // Nothing is stored.
   }
 
   private stateOf(deviceId: string, state: TelemetryRecord): DeviceState {

@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 # Runs the end-to-end tests: starts the platform from tools/e2e/compose.yaml (Docker Compose
-# project "dmp-e2e"), runs the Jest suite in tools/e2e/src against it, and removes it again.
+# project "dmp-e2e"), runs the API suite (Jest, tools/e2e/src) and the browser suite
+# (Playwright, tools/e2e/browser) against it, and removes it again.
 #
 #   pnpm e2e                 build, start, test, tear down
 #   E2E_KEEP=1 pnpm e2e      leave the stack running afterwards, to look around
 #   E2E_SKIP_BUILD=1 ...     reuse images built earlier
 #
-# On failure the containers' logs are written to dist/e2e-logs/.
+# On failure the containers' logs are written to dist/e2e-logs/, and the browser suite's
+# traces and screenshots to dist/e2e-browser/. The browser tests run in the Playwright
+# Docker image (tools/e2e/browser/run.sh), so nothing needs installing for them.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -41,3 +44,6 @@ echo "e2e: starting the platform"
 echo "e2e: running the tests"
 cd "$ROOT"
 npx nx run e2e:e2e-tests --skip-nx-cache --outputStyle=stream
+
+echo "e2e: running the browser tests"
+npx nx run e2e:e2e-browser --skip-nx-cache --outputStyle=stream

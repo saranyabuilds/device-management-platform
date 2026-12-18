@@ -3,8 +3,9 @@
 #
 #   deploy/gcp/deploy.sh
 #
-# The first run creates a static IP address, a firewall rule and the server, then copies the
-# code and runs setup.sh there. Later runs only copy the code and restart what changed.
+# The first run creates a static IP address, firewall rules and the server, then copies the
+# code and runs setup.sh there. SSH reaches the server only through Identity-Aware Proxy (IAP):
+# port 22 is closed to the internet and open only to Google's IAP range. Later runs only copy the code and restart what changed.
 #
 # Needs the gcloud CLI, signed in (gcloud auth login) with a project selected
 # (gcloud config set project <id>). Settings (environment variables, defaults in brackets):
@@ -18,6 +19,10 @@
 #   CA_KMS        [on]  keep the device CA key in Cloud KMS (device-ca-kms.sh); off keeps a key
 #                       file on the server
 #   CA_KMS_PROTECTION [hsm]  or software
+#   MANAGED_DATA  [on]  Cloud SQL, Cloud Storage, Secret Manager and a KMS firmware signing key
+#                       (managed-data.sh); needs CA_KMS=on. off keeps Postgres and MinIO on the
+#                       server
+#   DB_TIER       [db-f1-micro]  Cloud SQL machine type
 set -euo pipefail
 
 if ! command -v gcloud >/dev/null 2>&1; then
@@ -33,6 +38,9 @@ MACHINE="${MACHINE_TYPE:-e2-standard-2}"
 DISK="${DISK_SIZE:-30GB}"
 ADDRESS_NAME="$VM-ip"
 FIREWALL_RULE="$VM-allow-web"
+SSH_ALLOW_RULE="$VM-allow-iap-ssh"
+SSH_DENY_RULE="$VM-deny-ssh"
+IAP_RANGE="35.235.240.0/20"
 NETWORK_TAG="$VM-web"
 REMOTE_DIR="device-management-platform"
 
@@ -44,12 +52,20 @@ fi
 GC=(gcloud --project "$PROJECT" --quiet)
 log() { printf '\n==> %s\n' "$*"; }
 exists() { "${GC[@]}" "$@" >/dev/null 2>&1; }
+SSH=("${GC[@]}" compute ssh --tunnel-through-iap)
+SCP=("${GC[@]}" compute scp --tunnel-through-iap)
 
 log "Project $PROJECT, server $VM in $ZONE"
-"${GC[@]}" services enable compute.googleapis.com
+"${GC[@]}" services enable compute.googleapis.com iap.googleapis.com
 
 CA_KMS="${CA_KMS:-on}"
+MANAGED_DATA="${MANAGED_DATA:-on}"
+if [[ "$MANAGED_DATA" == on && "$CA_KMS" != on ]]; then
+  echo "MANAGED_DATA=on needs CA_KMS=on (the server's service account comes with it)" >&2
+  exit 1
+fi
 CA_SCRIPT="$(dirname "${BASH_SOURCE[0]}")/device-ca-kms.sh"
+DATA_SCRIPT="$(dirname "${BASH_SOURCE[0]}")/managed-data.sh"
 export PROJECT REGION ZONE VM
 SERVICE_ACCOUNT_OPTIONS=()
 if [[ "$CA_KMS" == on ]]; then
@@ -73,6 +89,21 @@ if ! exists compute firewall-rules describe "$FIREWALL_RULE"; then
     --source-ranges 0.0.0.0/0 --target-tags "$NETWORK_TAG"
 fi
 
+# SSH only through IAP. The project's default-allow-ssh rule (priority 65534) opens port 22 to
+# everyone; these two rules take precedence over it for this server without changing it.
+if ! exists compute firewall-rules describe "$SSH_ALLOW_RULE"; then
+  log "Allowing SSH from Google's IAP range only"
+  "${GC[@]}" compute firewall-rules create "$SSH_ALLOW_RULE" \
+    --network default --direction INGRESS --action ALLOW --priority 900 \
+    --rules tcp:22 --source-ranges "$IAP_RANGE" --target-tags "$NETWORK_TAG"
+fi
+if ! exists compute firewall-rules describe "$SSH_DENY_RULE"; then
+  log "Closing SSH to the internet"
+  "${GC[@]}" compute firewall-rules create "$SSH_DENY_RULE" \
+    --network default --direction INGRESS --action DENY --priority 1000 \
+    --rules tcp:22 --source-ranges 0.0.0.0/0 --target-tags "$NETWORK_TAG"
+fi
+
 if ! exists compute instances describe "$VM" --zone "$ZONE"; then
   log "Creating the server ($MACHINE, Ubuntu 24.04, $DISK disk)"
   "${GC[@]}" compute instances create "$VM" \
@@ -85,9 +116,9 @@ elif [[ "$("${GC[@]}" compute instances describe "$VM" --zone "$ZONE" --format='
   "${GC[@]}" compute instances start "$VM" --zone "$ZONE"
 fi
 
-log "Waiting for SSH"
+log "Waiting for SSH (through IAP)"
 for attempt in $(seq 1 30); do
-  if "${GC[@]}" compute ssh "$VM" --zone "$ZONE" --command true >/dev/null 2>&1; then break; fi
+  if "${SSH[@]}" "$VM" --zone "$ZONE" --command true >/dev/null 2>&1; then break; fi
   if [[ "$attempt" == 30 ]]; then
     echo "Cannot reach $VM over SSH" >&2
     exit 1
@@ -106,6 +137,11 @@ if [[ "$CA_KMS" == on ]]; then
   echo "Key version: $DEVICE_CA_KMS_KEY"
 fi
 
+if [[ "$MANAGED_DATA" == on ]]; then
+  log "Managed data: Cloud SQL, Cloud Storage, Secret Manager, firmware signing key"
+  DB_TIER="${DB_TIER:-db-f1-micro}" "$DATA_SCRIPT"
+fi
+
 log "Copying the code (files tracked by git, plus new files that are not ignored)"
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "$WORK_DIR"' EXIT
@@ -113,12 +149,12 @@ ARCHIVE="$WORK_DIR/dmp-demo.tgz"
 REPO_ROOT="$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
 (cd "$REPO_ROOT" && git ls-files -z --cached --others --exclude-standard |
   COPYFILE_DISABLE=1 tar --null -czf "$ARCHIVE" -T -)
-"${GC[@]}" compute scp "$ARCHIVE" "$VM:dmp-demo.tgz" --zone "$ZONE"
+"${SCP[@]}" "$ARCHIVE" "$VM:dmp-demo.tgz" --zone "$ZONE"
 
 log "Running setup on the server"
 # Unpack into a fresh folder so files deleted locally disappear on the server too. Secrets,
 # data and signing keys live outside this folder and are kept.
-"${GC[@]}" compute ssh "$VM" --zone "$ZONE" --command "
+"${SSH[@]}" "$VM" --zone "$ZONE" --command "
   set -e
   rm -rf $REMOTE_DIR.new && mkdir $REMOTE_DIR.new
   tar -xzf dmp-demo.tgz -C $REMOTE_DIR.new --warning=no-unknown-keyword

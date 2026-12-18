@@ -3,9 +3,10 @@ import { HttpErrorResponse } from '@angular/common/http';
 import { ChangeDetectorRef, Component, inject, OnDestroy, OnInit } from '@angular/core';
 import { MatTooltipModule } from '@angular/material/tooltip';
 import { ActivatedRoute } from '@angular/router';
-import { filter, forkJoin, Subscription, timer } from 'rxjs';
+import { filter, forkJoin, Subscription } from 'rxjs';
 import { AuthService } from '../../core/auth/auth.service';
 import { ApiService } from '../../core/http/api.service';
+import { LiveStreamService } from '../../core/http/live-stream.service';
 import { MaterialModule } from '../../shared/material/material.module';
 import {
   PageHeaderComponent,
@@ -96,7 +97,6 @@ interface CampaignReport {
 
 type DeviceFilter = 'all' | 'failed' | 'active';
 
-const REFRESH_MS = 2000;
 const FAILED_STATUSES = ['FAILED', 'PERMANENTLY_FAILED'];
 const ACTIVE_STATUSES = ['SCHEDULED', 'IN_PROGRESS', 'RETRYING'];
 
@@ -873,7 +873,8 @@ export class OtaUpdateDetailPageComponent implements OnInit, OnDestroy {
 
   readonly canWrite = this.auth.hasPermission('CAMPAIGN_WRITE');
   readonly canApprove = this.auth.hasPermission('RELEASE_APPROVE');
-  private refresh?: Subscription;
+  private live = inject(LiveStreamService);
+  private updates?: Subscription;
 
   readonly ruleTypes = RULE_TYPES;
   readonly operators = OPERATORS;
@@ -894,13 +895,33 @@ export class OtaUpdateDetailPageComponent implements OnInit, OnDestroy {
 
   ngOnInit(): void {
     this.loading = true;
-    // Poll while the page is open so device progress appears live. Only the first load
-    // reports failures with a message; later ones show the "connection lost" notice.
-    this.refresh = timer(0, REFRESH_MS).subscribe((tick) => this.loadCampaign(tick > 0));
+    // Load once, then follow the campaign as firmware-api pushes its changes, so device
+    // progress appears live. Only the first load reports failures with a message; a failed
+    // stream shows the "connection lost" notice.
+    this.loadCampaign();
+    const campaignId = this.route.snapshot.paramMap.get('id');
+    if (!campaignId) return;
+    this.updates = this.live
+      .watch<{
+        campaign: CampaignDetail | null;
+        report: CampaignReport | null;
+      }>(`campaigns/${campaignId}/stream`)
+      .subscribe((update) => {
+        if (update.kind === 'unavailable') {
+          this.stale = !!this.campaign;
+        } else if (update.value.campaign && update.value.report) {
+          this.campaign = update.value.campaign;
+          this.report = update.value.report;
+          this.loading = false;
+          this.error = false;
+          this.stale = false;
+        }
+        this.cdr.markForCheck();
+      });
   }
 
   ngOnDestroy(): void {
-    this.refresh?.unsubscribe();
+    this.updates?.unsubscribe();
   }
 
   loadCampaign(background = false): void {

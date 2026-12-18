@@ -114,7 +114,7 @@ export class FirmwareController {
   @Post('signing-key/rotate')
   async rotateSigningKey(@Req() req: Request) {
     const previousKeyId = this.cryptoService.getSigningKeyInfo().publicKeyId;
-    const rotated = this.cryptoService.rotateSigningKey(this.getActor(req));
+    const rotated = await this.cryptoService.rotateSigningKey(this.getActor(req));
     await this.auditService.record({
       source: 'signing-key',
       action: 'KEY_ROTATED',

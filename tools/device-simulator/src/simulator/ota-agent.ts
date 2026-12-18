@@ -1,6 +1,6 @@
 import { createServer, type Server } from 'node:http';
 import { connect, type MqttClient } from 'mqtt';
-import { parseDuration } from './config';
+import { parseDuration } from './duration';
 import {
   DEVICE_FAULTS,
   type DeviceFault,

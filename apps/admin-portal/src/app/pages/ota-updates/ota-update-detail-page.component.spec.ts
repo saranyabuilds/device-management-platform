@@ -1,9 +1,11 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideNoopAnimations } from '@angular/platform-browser/animations';
 import { ActivatedRoute, provideRouter } from '@angular/router';
-import { of, throwError } from 'rxjs';
+import { of } from 'rxjs';
 import { AuthService } from '../../core/auth/auth.service';
 import { ApiService } from '../../core/http/api.service';
+import { LiveStreamService } from '../../core/http/live-stream.service';
+import { FakeLiveStream } from '../../core/http/testing/fake-live-stream';
 import { ConfirmService } from '../../shared/ui/confirm-dialog.component';
 import { OtaUpdateDetailPageComponent } from './ota-update-detail-page.component';
 
@@ -76,8 +78,10 @@ describe('OtaUpdateDetailPageComponent', () => {
       target.nativeElement.querySelectorAll('app-page-header button') as NodeListOf<HTMLElement>,
     ).map((button) => button.textContent?.trim());
 
+  let live: FakeLiveStream;
+
   beforeEach(async () => {
-    jest.useFakeTimers();
+    live = new FakeLiveStream();
     permissions = ['CAMPAIGN_READ', 'CAMPAIGN_WRITE'];
     api.get.mockClear();
     api.post.mockClear();
@@ -90,6 +94,7 @@ describe('OtaUpdateDetailPageComponent', () => {
         provideNoopAnimations(),
         provideRouter([]),
         { provide: ApiService, useValue: api },
+        { provide: LiveStreamService, useValue: live },
         { provide: ConfirmService, useValue: confirm },
         { provide: AuthService, useValue: auth },
         { provide: ActivatedRoute, useValue: { snapshot: { paramMap: new Map([['id', 'c1']]) } } },
@@ -98,13 +103,10 @@ describe('OtaUpdateDetailPageComponent', () => {
 
     fixture = TestBed.createComponent(OtaUpdateDetailPageComponent);
     fixture.detectChanges();
-    jest.advanceTimersByTime(0);
-    fixture.detectChanges();
   });
 
   afterEach(() => {
     fixture.destroy();
-    jest.useRealTimers();
   });
 
   it('should show the campaign, its progress, stages, targets and activity', () => {
@@ -126,8 +128,6 @@ describe('OtaUpdateDetailPageComponent', () => {
   it('should offer no campaign actions to a user who can only view campaigns', () => {
     permissions = ['CAMPAIGN_READ'];
     const viewer = TestBed.createComponent(OtaUpdateDetailPageComponent);
-    viewer.detectChanges();
-    jest.advanceTimersByTime(0);
     viewer.detectChanges();
 
     expect(viewer.nativeElement.textContent).toContain('Spring rollout');
@@ -154,23 +154,25 @@ describe('OtaUpdateDetailPageComponent', () => {
     expect(rows()).toBe(1);
   });
 
-  it('should poll quietly after the first load', () => {
+  it('should load once, then follow the pushed campaign and report', () => {
     expect(api.get).toHaveBeenCalledWith('campaigns/c1', undefined, { silent: false });
-    api.get.mockClear();
+    expect(live.watch).toHaveBeenCalledWith('campaigns/c1/stream');
 
-    jest.advanceTimersByTime(2000);
+    live.push('campaigns/c1/stream', {
+      campaign: { ...campaign, name: 'Summer rollout' },
+      report,
+    });
+    fixture.detectChanges();
 
-    expect(api.get).toHaveBeenCalledWith('campaigns/c1', undefined, { silent: true });
+    expect(text()).toContain('Summer rollout');
   });
 
-  it('should keep showing data, with a notice, when a background refresh fails', () => {
-    api.get.mockImplementation(() => throwError(() => new Error('down')));
-    jest.advanceTimersByTime(2000);
+  it('should keep showing data, with a notice, when the stream fails', () => {
+    live.fail('campaigns/c1/stream');
     fixture.detectChanges();
 
     expect(text()).toContain('Spring rollout');
     expect(text()).toContain('Connection lost');
-    api.get.mockImplementation((path: string) => of(path.endsWith('/report') ? report : campaign));
   });
 
   it('should ask before cancelling, and cancel only when confirmed', () => {

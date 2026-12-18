@@ -3,7 +3,7 @@
 # you use them; press Ctrl+C to close.
 #
 # Local ports differ from the server's so they do not clash with the stack on your laptop.
-# Uses the same GCP_PROJECT / GCP_ZONE / VM_NAME settings as deploy.sh.
+# Uses the same GCP_PROJECT / GCP_ZONE / VM_NAME settings as deploy.sh. SSH goes through IAP.
 set -euo pipefail
 
 PROJECT="${GCP_PROJECT:-$(gcloud config get-value project 2>/dev/null)}"
@@ -20,7 +20,7 @@ Open on this laptop:
 Press Ctrl+C to close the tunnel.
 EOF
 
-exec gcloud --project "$PROJECT" compute ssh "$VM" --zone "$ZONE" -- -N \
+exec gcloud --project "$PROJECT" compute ssh --tunnel-through-iap "$VM" --zone "$ZONE" -- -N \
   -L 13000:localhost:3000 \
   -L 19090:localhost:9090 \
   -L 19093:localhost:9093 \

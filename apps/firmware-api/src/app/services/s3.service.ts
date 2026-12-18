@@ -15,6 +15,8 @@ export class S3Service {
   private readonly bucket: string;
   private readonly region: string;
   private readonly presignedUrlExpirationSeconds: number;
+  /** The x-amz-server-side-encryption value; empty for stores that encrypt by themselves. */
+  private readonly serverSideEncryption?: 'AES256';
 
   constructor() {
     this.region = process.env.AWS_REGION || 'us-east-1';
@@ -24,14 +26,25 @@ export class S3Service {
       10,
     );
 
+    // AES256 for MinIO and AWS. Cloud Storage encrypts every object itself and does not
+    // accept the header: S3_SERVER_SIDE_ENCRYPTION=none.
+    const encryption = (process.env.S3_SERVER_SIDE_ENCRYPTION ?? 'AES256').trim();
+    this.serverSideEncryption = ['', 'none'].includes(encryption.toLowerCase())
+      ? undefined
+      : 'AES256';
+
     this.s3Client = new S3Client({
+      // Send and check checksums only where S3 requires them: stores that implement the S3
+      // API (Cloud Storage, MinIO) do not all accept the SDK's newer default checksums.
+      requestChecksumCalculation: 'WHEN_REQUIRED',
+      responseChecksumValidation: 'WHEN_REQUIRED',
       region: this.region,
       credentials: {
         accessKeyId: process.env.AWS_ACCESS_KEY_ID || '',
         secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY || '',
       },
       ...(process.env.S3_ENDPOINT && { endpoint: process.env.S3_ENDPOINT }),
-      forcePathStyle: !!process.env.S3_ENDPOINT,
+      forcePathStyle: !!process.env.S3_ENDPOINT && process.env.S3_FORCE_PATH_STYLE !== 'false',
     });
   }
 
@@ -42,7 +55,7 @@ export class S3Service {
         Key: key,
         Body: buffer,
         ContentType: contentType,
-        ServerSideEncryption: 'AES256',
+        ...(this.serverSideEncryption && { ServerSideEncryption: this.serverSideEncryption }),
       });
       await this.s3Client.send(command);
       this.logger.log(`Firmware uploaded successfully: s3://${this.bucket}/${key}`);

@@ -3,7 +3,9 @@ import { CommonModule } from '@angular/common';
 import { MatTooltipModule } from '@angular/material/tooltip';
 import { RouterLink } from '@angular/router';
 import { AuthService } from '../../core/auth/auth.service';
+import { Subscription } from 'rxjs';
 import { ApiService } from '../../core/http/api.service';
+import { LiveStreamService } from '../../core/http/live-stream.service';
 import { MaterialModule } from '../../shared/material/material.module';
 import {
   KpiCardComponent,
@@ -13,7 +15,6 @@ import {
   StatusBadgeComponent,
 } from '../../shared/ui';
 
-const REFRESH_INTERVAL_MS = 5000;
 /** Firmware versions listed in the first-row card. */
 const TOP_FIRMWARE_VERSIONS = 3;
 
@@ -412,7 +413,9 @@ export class DashboardPageComponent implements OnInit, OnDestroy {
   private auth = inject(AuthService);
   // The portal runs without Zone.js: after each refresh, tell Angular to re-render.
   private cdr = inject(ChangeDetectorRef);
-  private timer: ReturnType<typeof setInterval> | null = null;
+  private live = inject(LiveStreamService);
+  /** Server-pushed updates of the summary and the campaigns, while not paused. */
+  private updates: Subscription | null = null;
 
   readonly canReadDevices = this.auth.hasPermission('DEVICE_READ');
 
@@ -426,7 +429,7 @@ export class DashboardPageComponent implements OnInit, OnDestroy {
   recentReadings: TelemetrySummary['recentTelemetry'] = [];
   /** Campaigns rolling out now; null until the campaign service first answers. */
   activeCampaigns: number | null = null;
-  /** The last campaign poll failed (the count shown, if any, is from an earlier one). */
+  /** The last campaign update failed (the count shown, if any, is from an earlier one). */
   campaignsError = false;
   lastUpdated: Date | null = null;
   paused = false;
@@ -435,20 +438,20 @@ export class DashboardPageComponent implements OnInit, OnDestroy {
 
   ngOnInit(): void {
     this.refresh();
-    this.startTimer();
+    this.startUpdates();
   }
 
   ngOnDestroy(): void {
-    this.stopTimer();
+    this.stopUpdates();
   }
 
   togglePaused(): void {
     this.paused = !this.paused;
     if (this.paused) {
-      this.stopTimer();
+      this.stopUpdates();
     } else {
       this.refresh();
-      this.startTimer();
+      this.startUpdates();
     }
   }
 
@@ -469,67 +472,85 @@ export class DashboardPageComponent implements OnInit, OnDestroy {
     return Math.max(this.firmwareDistribution.length - TOP_FIRMWARE_VERSIONS, 0);
   }
 
-  private startTimer(): void {
-    this.stopTimer();
-    this.timer = setInterval(() => this.refresh(), REFRESH_INTERVAL_MS);
+  /**
+   * The services push changes as they happen. A failure shows no error message; the page
+   * shows "Connection lost" and the rollouts card says the campaign service is unavailable.
+   */
+  private startUpdates(): void {
+    this.stopUpdates();
+    this.updates = this.live
+      .watch<TelemetrySummary>('telemetry/summary/stream')
+      .subscribe((update) => {
+        if (update.kind === 'value') this.showSummary(update.value);
+        else this.markStale();
+      });
+    this.updates.add(
+      this.live.watch<Array<{ status: string }>>('campaigns/stream').subscribe((update) => {
+        if (update.kind === 'value') this.showCampaigns(update.value);
+        else this.markCampaignsUnavailable();
+      }),
+    );
   }
 
-  /**
-   * Polls quietly: a failure shows no error message each time; the page shows
-   * "Connection lost" and the rollouts card says the campaign service is unavailable.
-   */
+  private stopUpdates(): void {
+    this.updates?.unsubscribe();
+    this.updates = null;
+  }
+
+  /** Loads both once, quietly (on opening the page and on resuming). */
   private refresh(): void {
     this.loadSummary();
     this.loadCampaigns();
   }
 
-  private stopTimer(): void {
-    if (this.timer) clearInterval(this.timer);
-    this.timer = null;
-  }
-
   private loadSummary(): void {
     this.api.get<TelemetrySummary>(`telemetry/summary`, undefined, { silent: true }).subscribe({
-      next: (data) => {
-        this.summary = data;
-        const distribution = Object.entries(data?.firmwareDistribution ?? {});
-        const total = distribution.reduce((sum, [, count]) => sum + count, 0) || 1;
-        this.firmwareDistribution = distribution
-          .map(([name, count]) => ({ name, count, share: count / total }))
-          .sort((a, b) => b.count - a.count);
-        this.healthAlerts = [...(data?.healthAlerts ?? [])].sort(
-          (a, b) => severityRank(a.severity) - severityRank(b.severity),
-        );
-        this.alertCount = this.healthAlerts.length;
-        this.criticalCount = this.healthAlerts.filter((a) => a.severity === 'CRITICAL').length;
-        this.recentReadings = (data?.recentTelemetry ?? [])
-          .filter(
-            (record) => record.battery !== undefined || record.temperatureCelsius !== undefined,
-          )
-          .slice(0, 12);
-        this.lastUpdated = new Date();
-        this.stale = false;
-        this.cdr.markForCheck();
-      },
-      error: () => {
-        this.stale = true;
-        this.cdr.markForCheck();
-      },
+      next: (data) => this.showSummary(data),
+      error: () => this.markStale(),
     });
+  }
+
+  private showSummary(data: TelemetrySummary): void {
+    this.summary = data;
+    const distribution = Object.entries(data?.firmwareDistribution ?? {});
+    const total = distribution.reduce((sum, [, count]) => sum + count, 0) || 1;
+    this.firmwareDistribution = distribution
+      .map(([name, count]) => ({ name, count, share: count / total }))
+      .sort((a, b) => b.count - a.count);
+    this.healthAlerts = [...(data?.healthAlerts ?? [])].sort(
+      (a, b) => severityRank(a.severity) - severityRank(b.severity),
+    );
+    this.alertCount = this.healthAlerts.length;
+    this.criticalCount = this.healthAlerts.filter((a) => a.severity === 'CRITICAL').length;
+    this.recentReadings = (data?.recentTelemetry ?? [])
+      .filter((record) => record.battery !== undefined || record.temperatureCelsius !== undefined)
+      .slice(0, 12);
+    this.lastUpdated = new Date();
+    this.stale = false;
+    this.cdr.markForCheck();
+  }
+
+  private markStale(): void {
+    this.stale = true;
+    this.cdr.markForCheck();
   }
 
   private loadCampaigns(): void {
     this.api.get<Array<{ status: string }>>('campaigns', undefined, { silent: true }).subscribe({
-      next: (campaigns) => {
-        this.activeCampaigns = (campaigns ?? []).filter((c) => c.status === 'ACTIVE').length;
-        this.campaignsError = false;
-        this.cdr.markForCheck();
-      },
-      error: () => {
-        this.campaignsError = true;
-        this.cdr.markForCheck();
-      },
+      next: (campaigns) => this.showCampaigns(campaigns),
+      error: () => this.markCampaignsUnavailable(),
     });
+  }
+
+  private showCampaigns(campaigns: Array<{ status: string }>): void {
+    this.activeCampaigns = (campaigns ?? []).filter((c) => c.status === 'ACTIVE').length;
+    this.campaignsError = false;
+    this.cdr.markForCheck();
+  }
+
+  private markCampaignsUnavailable(): void {
+    this.campaignsError = true;
+    this.cdr.markForCheck();
   }
 }
 

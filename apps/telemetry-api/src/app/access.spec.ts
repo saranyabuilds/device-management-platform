@@ -1,5 +1,6 @@
 import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import { of } from 'rxjs';
 import { AccessControlModule, declaredRoutes, signToken } from '@device-management-platform/auth';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
@@ -12,7 +13,9 @@ const ROUTES: ReadonlyArray<[string, string, string]> = [
   ['GET', '/health', 'public'],
   ['GET', '/', 'signed-in'],
   ['GET', '/telemetry/summary', 'TELEMETRY_READ'],
+  ['GET', '/telemetry/summary/stream', 'TELEMETRY_READ'],
   ['GET', '/telemetry/devices/:deviceId', 'TELEMETRY_READ'],
+  ['GET', '/telemetry/devices/:deviceId/hourly', 'TELEMETRY_READ'],
   ['POST', '/telemetry', 'DEVICE_WRITE'],
   ['GET', '/telemetry/alerts', 'TELEMETRY_READ'],
   ['POST', '/telemetry/alerts/:id/acknowledge', 'DEVICE_WRITE'],
@@ -59,6 +62,8 @@ describe('telemetry-api access control (HTTP)', () => {
             ingest: jest.fn(() => ({})),
             getSummary: jest.fn(() => ({})),
             getDeviceHistory: jest.fn(() => []),
+            getDeviceHourly: jest.fn(() => []),
+            summaryStream: jest.fn(() => of({ data: '{}' })),
             listAlerts: jest.fn(() => []),
             acknowledgeAlert: jest.fn(() => ({ id: 'x1' })),
             resolveAlert: jest.fn(() => ({ id: 'x1' })),

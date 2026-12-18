@@ -1,5 +1,6 @@
 import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import { of } from 'rxjs';
 import {
   AccessControlModule,
   declaredRoutes,
@@ -17,13 +18,17 @@ import { FirmwareService } from './services/firmware.service';
 
 const SECRET = 'access-spec-test-secret-at-least-32-bytes';
 
-/** A service double whose every method resolves to an empty object. */
+/** A service double whose every method resolves to an empty object (streams: one event). */
 function anyService(): unknown {
   return new Proxy(
     {},
     {
       get: (_target, name) =>
-        name === 'then' || typeof name === 'symbol' ? undefined : () => Promise.resolve({}),
+        name === 'then' || typeof name === 'symbol'
+          ? undefined
+          : String(name).endsWith('Stream')
+            ? () => of({ data: '{}' })
+            : () => Promise.resolve({}),
     },
   );
 }
@@ -50,7 +55,9 @@ const ROUTES: ReadonlyArray<[string, string, Rule]> = [
   ['POST', '/campaigns', 'CAMPAIGN_WRITE'],
   ['PUT', '/campaigns/:id', 'CAMPAIGN_WRITE'],
   ['GET', '/campaigns', 'CAMPAIGN_READ'],
+  ['GET', '/campaigns/stream', 'CAMPAIGN_READ'],
   ['GET', '/campaigns/:id', 'CAMPAIGN_READ'],
+  ['GET', '/campaigns/:id/stream', 'CAMPAIGN_READ'],
   ['DELETE', '/campaigns/:id', 'CAMPAIGN_WRITE'],
   ['POST', '/campaigns/:id/pause', 'CAMPAIGN_WRITE'],
   ['POST', '/campaigns/:id/resume', 'CAMPAIGN_WRITE'],

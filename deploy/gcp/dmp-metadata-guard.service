@@ -1,0 +1,14 @@
+[Unit]
+Description=Let only device-api and firmware-api reach the metadata server
+After=docker.service
+Requires=docker.service
+# Runs again when Docker restarts (Docker recreates its chains).
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/dmp-metadata-guard
+
+[Install]
+WantedBy=multi-user.target docker.service

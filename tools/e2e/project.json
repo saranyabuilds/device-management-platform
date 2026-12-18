@@ -4,7 +4,7 @@
   "sourceRoot": "tools/e2e/src",
   "projectType": "application",
   "tags": ["type:e2e"],
-  "implicitDependencies": ["firmware-api", "telemetry-api", "device-simulator"],
+  "implicitDependencies": ["firmware-api", "telemetry-api", "device-simulator", "admin-portal"],
   "targets": {
     "e2e": {
       "executor": "nx:run-commands",
@@ -17,6 +17,12 @@
       "options": {
         "jestConfig": "tools/e2e/jest.config.cts",
         "runInBand": true
+      }
+    },
+    "e2e-browser": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "tools/e2e/browser/run.sh"
       }
     }
   }

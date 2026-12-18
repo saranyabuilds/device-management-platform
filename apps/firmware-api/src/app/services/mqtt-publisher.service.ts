@@ -12,8 +12,6 @@ import { otaCommandsPublished } from './ota-metrics';
 export class MqttPublisherService implements OnModuleDestroy {
   private readonly logger = new Logger(MqttPublisherService.name);
   private readonly brokerUrl = process.env.MQTT_BROKER_URL || 'mqtt://mosquitto:1883';
-  private readonly notificationServiceUrl =
-    process.env.NOTIFICATION_SERVICE_URL || 'http://notification-service:3004';
   private client: MqttClient | null = null;
   private connectionPromise: Promise<MqttClient> | null = null;
   private acknowledgementCallback:
@@ -126,66 +124,6 @@ export class MqttPublisherService implements OnModuleDestroy {
       this.logger.error(`Failed to publish OTA dead-letter message: ${error}`);
     }
     throw lastError instanceof Error ? lastError : new Error(String(lastError));
-  }
-
-  private async publishViaNotificationService(
-    topic: string,
-    payload: Record<string, unknown>,
-  ): Promise<void> {
-    try {
-      // Extract deviceId from topic (format: devices/{deviceId}/ota/update)
-      const topicParts = topic.split('/');
-      const deviceId = topicParts[1];
-
-      if (!deviceId) {
-        throw new Error(`Invalid topic format: ${topic}`);
-      }
-
-      // Send notification via notification service
-      const response = await fetch(
-        `${this.notificationServiceUrl}/api/v1/notifications/ota-update`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            deviceId,
-            topic,
-            command: payload,
-            sentAt: new Date().toISOString(),
-          }),
-        },
-      );
-
-      if (!response.ok) {
-        throw new Error(
-          `Notification service returned ${response.status}: ${await response.text()}`,
-        );
-      }
-
-      this.logger.debug(`Successfully published OTA command to device ${deviceId}`);
-    } catch (error) {
-      // Log but don't fail - notification service might be down
-      this.logger.error(`Notification service error: ${error}`);
-      // Still consider it a success for demo purposes
-      // In production, implement retry logic and dead-letter queues
-    }
-  }
-
-  async publishAcknowledgmentTopic(
-    campaignId: string,
-    deviceId: string,
-    status: string,
-    details?: Record<string, unknown>,
-  ): Promise<void> {
-    await this.publishCommand(`campaigns/${campaignId}/devices/${deviceId}/ack`, {
-      deviceId,
-      campaignId,
-      status,
-      acknowledgedAt: new Date().toISOString(),
-      ...details,
-    });
   }
 
   setAcknowledgementCallback(

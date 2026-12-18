@@ -16,8 +16,14 @@ Cloud accounts covers for the full 90 days. This setup is for demos, not product
   the service that owns it, like `apps/admin-portal/proxy.conf.json` does during development.
 - **`<site>`** is `<server-ip>.sslip.io` by default (for example `34-56-78-90.sslip.io`), which
   resolves to the server's IP address, so no domain or DNS setup is needed.
-- **The GCP firewall** opens only ports 80 and 443. MQTT, Postgres, Kafka and the observability
-  tools are not reachable from outside.
+- **The GCP firewall** opens only ports 80 and 443 to the internet. SSH is allowed only through
+  Google's Identity-Aware Proxy (IAP), so every `gcloud compute ssh` goes through
+  `--tunnel-through-iap` and needs a Google sign-in with access to the project. MQTT, Kafka and the
+  observability tools are not reachable from outside.
+- **Managed data**: the database is Cloud SQL for PostgreSQL (private IP only, daily backups and
+  point-in-time recovery), firmware files are in a Cloud Storage bucket, the firmware signing key
+  is in Cloud KMS and the secrets file is kept in Secret Manager. The services themselves stay on
+  the server, in Docker Compose.
 - **Ten simulated devices** (SENSOR-HUB-X1, on v1.0.0) run on the server. Updates to v2.2.0 fail
   on purpose, to demo an automatic pause and rollback.
 
@@ -38,35 +44,108 @@ Cloud accounts covers for the full 90 days. This setup is for demos, not product
    deploy/gcp/deploy.sh
    ```
 
-   The first run takes about 20 minutes: it creates the server, installs Docker, builds the images
-   and starts everything. At the end it prints the site address and the admin password.
+   The first run takes about 30 minutes: it creates the server and the managed services (Cloud SQL
+   alone takes about 10 minutes), installs Docker, builds the images and starts everything. At the end it prints the site address and the admin password.
 
 To use your own domain instead of sslip.io, point its DNS at the static IP address first, then
 run `DOMAIN=demo.example.com deploy/gcp/deploy.sh` (first deployment only).
 
+`MANAGED_DATA=off deploy/gcp/deploy.sh` keeps Postgres and MinIO in containers on the server
+instead of Cloud SQL and Cloud Storage. `DB_TIER=db-g1-small` picks a larger Cloud SQL machine
+(default `db-f1-micro`).
+
+### Moving an earlier deployment to the managed services
+
+A server deployed before the managed services is moved over by the next `deploy.sh` run, once:
+
+- The database is copied into Cloud SQL (`pg_dump | pg_restore`) and the row count of every table
+  is compared. The platform is stopped while it copies (a minute or two for demo data). The copy
+  is refused if the Cloud SQL database already has tables.
+- Firmware files are copied from MinIO into the bucket and the object counts are compared.
+- firmware-api switches to the KMS signing key. Firmware signed with the old keys still verifies
+  (their public keys are kept), and the old private key files are then deleted.
+- The local Postgres and MinIO containers stop; their volumes are kept until you delete them.
+
+## Single sign-on with Google
+
+The portal can offer "Sign in with Google" next to the password form. Password sign-in keeps
+working.
+
+1. In the Google Cloud console, open **Google Auth Platform** (APIs & Services → OAuth consent
+   screen) and configure it: user type **Internal** for a Google Workspace organisation (only its
+   accounts can sign in), otherwise **External**, with your users added as test users.
+2. **Clients → Create client**, type **Web application**. Add the authorised redirect URI
+   `https://<site>/api/v1/auth/sso/callback`. Copy the client ID and secret.
+3. Add these lines to `/opt/dmp-demo/demo.env` on the server
+   (`gcloud compute ssh dmp-demo --zone us-central1-a --tunnel-through-iap`, then
+   `sudo nano /opt/dmp-demo/demo.env`):
+
+   ```bash
+   OIDC_ISSUER=https://accounts.google.com
+   OIDC_CLIENT_ID=<client id>
+   OIDC_CLIENT_SECRET=<client secret>
+   OIDC_ROLE_MAPPING=domain:example.com=VIEWER;email:you@example.com=ADMIN
+   ```
+
+4. Run `deploy/gcp/deploy.sh` again. It also saves the changed file in Secret Manager.
+
+`OIDC_ROLE_MAPPING` decides who may sign in and with which roles: rules of the form
+`<match>=<ROLE>`, separated by `;`, where the match is `email:<address>`, `domain:<domain>`,
+`group:<name>` (from the token's `groups` claim; Google sends none) or `*`. Repeat a match to give
+it several roles. A first sign-in creates the user with the roles of every matching rule; a user
+no rule matches is refused. A user who already exists with the same verified email keeps their
+roles, and an admin can change any user's roles later in **Users**.
+
 ## Day to day
 
-| Task                                                     | Command                                                                                                                                                                                                                                                                   |
-| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Deploy code changes                                      | `deploy/gcp/deploy.sh` (copies the code, rebuilds, restarts)                                                                                                                                                                                                              |
-| Open Grafana, Prometheus, Jaeger and the device controls | `deploy/gcp/tunnel.sh`, then the URLs it prints                                                                                                                                                                                                                           |
-| Stop the server to save credit                           | `gcloud compute instances stop dmp-demo --zone us-central1-a`                                                                                                                                                                                                             |
-| Start it again                                           | `gcloud compute instances start dmp-demo --zone us-central1-a` (everything restarts by itself)                                                                                                                                                                            |
-| See service status or logs                               | `gcloud compute ssh dmp-demo --zone us-central1-a`, then `sudo docker compose -f device-management-platform/deploy/gcp/compose.yaml --env-file /opt/dmp-demo/demo.env ps` (or `logs -f firmware-api`)                                                                     |
-| Delete everything                                        | `gcloud compute instances delete dmp-demo --zone us-central1-a`, then delete the `dmp-demo-ip` address, the `dmp-demo-allow-web` firewall rule and the `dmp-demo-device-ca` service account, and destroy the `device-ca` KMS key's versions (key rings cannot be deleted) |
+| Task                                                     | Command                                                                                                                                                                                                                    |
+| -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Deploy code changes                                      | `deploy/gcp/deploy.sh` (copies the code, rebuilds, restarts)                                                                                                                                                               |
+| Open Grafana, Prometheus, Jaeger and the device controls | `deploy/gcp/tunnel.sh`, then the URLs it prints                                                                                                                                                                            |
+| Stop the server to save credit                           | `gcloud compute instances stop dmp-demo --zone us-central1-a`                                                                                                                                                              |
+| Start it again                                           | `gcloud compute instances start dmp-demo --zone us-central1-a` (everything restarts by itself)                                                                                                                             |
+| See service status or logs                               | `gcloud compute ssh dmp-demo --zone us-central1-a --tunnel-through-iap`, then `sudo docker compose -f device-management-platform/deploy/gcp/compose.yaml --env-file /opt/dmp-demo/demo.env ps` (or `logs -f firmware-api`) |
+| Delete everything                                        | See "Deleting everything" below                                                                                                                                                                                            |
 
 A stopped server costs only its disk (about $3 a month) and its reserved IP address (about $7 a
-month while not attached to a running server).
+month while not attached to a running server). Cloud SQL keeps running, and costing about $10 a
+month, until you stop it too: `gcloud sql instances patch dmp-demo-db --activation-policy NEVER`
+(`ALWAYS` to start it again).
+
+### Deleting everything
+
+```bash
+gcloud compute instances delete dmp-demo --zone us-central1-a
+gcloud sql instances delete dmp-demo-db                  # also deletes its backups
+gcloud storage rm --recursive gs://<project>-dmp-demo-firmware
+gcloud secrets delete dmp-demo-env
+gcloud compute addresses delete dmp-demo-ip --region us-central1
+gcloud compute firewall-rules delete dmp-demo-allow-web dmp-demo-allow-iap-ssh dmp-demo-deny-ssh
+gcloud iam service-accounts delete dmp-demo-device-ca@<project>.iam.gserviceaccount.com
+gcloud iam service-accounts delete dmp-demo-firmware-store@<project>.iam.gserviceaccount.com
+```
+
+Then destroy the versions of the `device-ca` and `firmware-signing` KMS keys in key ring
+`dmp-demo` (key rings and keys cannot be deleted; destroyed versions cost nothing), and delete the
+custom role `dmpSigningKeyRotator` if you like.
 
 ## Secrets and signing keys
 
 - `setup.sh` generates every password and secret on the first run and keeps them in
-  `/opt/dmp-demo/demo.env` on the server (readable by root only). Later runs reuse them. The admin
+  `/opt/dmp-demo/demo.env` on the server (readable by root only). Later runs reuse them. A copy is
+  kept in Secret Manager (secret `dmp-demo-env`, a new version whenever the file changes), and a
+  new server restores the file from it. The admin
   sign-in is `admin@example.com` with the password printed at the end of the deployment.
-- firmware-api creates its signing key on first start and keeps it, and every rotated key, on the
-  `dmp-demo_firmware_keys` volume. Uploaded firmware stays verifiable after restarts and
-  redeployments. Back the keys up with the command `setup.sh` prints. Without them, no uploaded
-  firmware can be verified.
+- Firmware is signed with Cloud KMS key `firmware-signing` (key ring `dmp-demo`, HSM protection).
+  Each rotation in the portal adds a key version; the newest signs, and every earlier version
+  still verifies. The server's service account may sign with the key and add versions, not copy
+  it out or destroy versions. Public keys of older, file-based keys stay on the
+  `dmp-demo_firmware_keys` volume so their firmware still verifies.
+- Firmware files are in bucket `<project>-dmp-demo-firmware`, reached through Cloud Storage's S3
+  interface with an HMAC key of service account `dmp-demo-firmware-store`, which may use only that
+  bucket.
+- The Cloud SQL instance `dmp-demo-db` has no public IP address; the server reaches it over the
+  project's network, with TLS required.
 - The device CA key is in Cloud KMS (key `device-ca` in key ring `dmp-demo`, HSM protection), set
   up by `device-ca-kms.sh`. The server runs as service account `dmp-demo-device-ca`, which may only
   sign with that key; the key cannot be copied out of KMS. A server that still had a CA key file
@@ -77,8 +156,6 @@ month while not attached to a running server).
 ## Not production-ready
 
 - Each service runs as one copy on one server, with no failover. The services can run as several
-  copies (their state is in Postgres), but this deployment does not.
-- MinIO uses the `bitnamilegacy/minio` image, which no longer receives updates. Production should
-  use Cloud Storage.
-- The firmware signing key is a file on the server; production should use Cloud KMS, like the
-  device CA key.
+  copies (their state is in Postgres), but this deployment does not. Kafka, Redis and the MQTT
+  broker run on the server too, without replication.
+- Cloud SQL is a single zone, shared-core instance, with no standby.

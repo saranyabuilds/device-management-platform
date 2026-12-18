@@ -4,6 +4,8 @@ import { provideRouter } from '@angular/router';
 import { of, throwError } from 'rxjs';
 import { AuthService } from '../../core/auth/auth.service';
 import { ApiService } from '../../core/http/api.service';
+import { LiveStreamService } from '../../core/http/live-stream.service';
+import { FakeLiveStream } from '../../core/http/testing/fake-live-stream';
 import { DashboardPageComponent } from './dashboard-page.component';
 
 const summary = {
@@ -41,11 +43,12 @@ describe('DashboardPageComponent', () => {
     }),
   };
   let fixture: ComponentFixture<DashboardPageComponent>;
+  let live: FakeLiveStream;
 
   const text = () => (fixture.nativeElement.textContent as string).replace(/\s+/g, ' ');
 
   beforeEach(async () => {
-    jest.useFakeTimers();
+    live = new FakeLiveStream();
     campaigns = [{ status: 'ACTIVE' }, { status: 'PAUSED' }, { status: 'ACTIVE' }];
     api.get.mockClear();
 
@@ -55,6 +58,7 @@ describe('DashboardPageComponent', () => {
         provideNoopAnimations(),
         provideRouter([]),
         { provide: ApiService, useValue: api },
+        { provide: LiveStreamService, useValue: live },
         { provide: AuthService, useValue: { hasPermission: () => true } },
       ],
     }).compileComponents();
@@ -65,7 +69,6 @@ describe('DashboardPageComponent', () => {
 
   afterEach(() => {
     fixture.destroy();
-    jest.useRealTimers();
   });
 
   it('should put firmware distribution in the first row with the KPI cards', () => {
@@ -89,32 +92,46 @@ describe('DashboardPageComponent', () => {
     expect(fixture.componentInstance.healthAlerts[0].severity).toBe('CRITICAL');
   });
 
-  it('should poll the summary and active rollouts quietly every 5 seconds', () => {
-    api.get.mockClear();
-    campaigns = [{ status: 'ACTIVE' }];
-
-    jest.advanceTimersByTime(5000);
-
+  it('should load once quietly, then follow the pushed summary and rollouts', () => {
     expect(api.get).toHaveBeenCalledWith('telemetry/summary', undefined, { silent: true });
     expect(api.get).toHaveBeenCalledWith('campaigns', undefined, { silent: true });
+
+    live.push('telemetry/summary/stream', { ...summary, onlineDeviceCount: 4, healthAlerts: [] });
+    live.push('campaigns/stream', [{ status: 'ACTIVE' }]);
+
+    expect(fixture.componentInstance.summary?.onlineDeviceCount).toBe(4);
+    expect(fixture.componentInstance.alertCount).toBe(0);
     expect(fixture.componentInstance.activeCampaigns).toBe(1);
   });
 
+  it('should show the connection as lost when the summary stream fails, until it recovers', () => {
+    live.fail('telemetry/summary/stream');
+    fixture.detectChanges();
+    expect(text()).toContain('Connection lost');
+
+    live.push('telemetry/summary/stream', summary);
+    fixture.detectChanges();
+    expect(text()).not.toContain('Connection lost');
+  });
+
   it('should keep the last rollout count when the campaign service stops answering', () => {
-    campaigns = new Error('down');
-    jest.advanceTimersByTime(5000);
+    live.fail('campaigns/stream');
     fixture.detectChanges();
 
     expect(fixture.componentInstance.activeCampaigns).toBe(2);
     expect(text()).toContain('Campaign service unavailable · last known');
   });
 
-  it('should stop polling while paused', () => {
+  it('should close the streams while paused and reopen them on resume', () => {
     fixture.componentInstance.togglePaused();
-    api.get.mockClear();
+    expect(live.open.size).toBe(0);
 
-    jest.advanceTimersByTime(15000);
+    fixture.componentInstance.togglePaused();
+    expect([...live.open.keys()].sort()).toEqual(['campaigns/stream', 'telemetry/summary/stream']);
+  });
 
-    expect(api.get).not.toHaveBeenCalled();
+  it('should close the streams when the page closes', () => {
+    fixture.destroy();
+    expect(live.open.size).toBe(0);
   });
 });

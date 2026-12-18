@@ -8,6 +8,7 @@ import {
   finalize,
   map,
   Observable,
+  of,
   shareReplay,
   tap,
   throwError,
@@ -110,6 +111,32 @@ export class AuthService {
         shareReplay({ bufferSize: 1, refCount: false }),
       );
     return this.refreshInFlight;
+  }
+
+  /** Whether device-api offers single sign-on, and through which provider. */
+  singleSignOn(): Observable<{ enabled: boolean; name?: string }> {
+    return this.http
+      .get<{ enabled: boolean; name?: string }>(`${AUTH_API_URL}/sso`)
+      .pipe(catchError(() => of({ enabled: false })));
+  }
+
+  /** Sends the browser to the identity provider; it comes back to /login#sso=…. */
+  startSingleSignOn(): void {
+    window.location.assign(`${AUTH_API_URL}/sso/start`);
+  }
+
+  /**
+   * Turns the short-lived token device-api hands over after single sign-on into a session, then
+   * opens the dashboard.
+   */
+  completeSingleSignOn(handOffToken: string): Observable<AdminUser | null> {
+    return this.http
+      .post<LoginResponse>(`${AUTH_API_URL}/refresh`, { refreshToken: handOffToken })
+      .pipe(
+        tap((response) => this.storeSession(response)),
+        map(() => this.currentUserSubject.value),
+        tap(() => void this.router.navigateByUrl('/dashboard')),
+      );
   }
 
   logout(redirectToLogin = true): void {

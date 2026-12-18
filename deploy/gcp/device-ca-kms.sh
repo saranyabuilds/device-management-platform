@@ -28,7 +28,7 @@ GC=(gcloud --project "$PROJECT" --quiet)
 KMS=(--location "$REGION" --keyring "$KEYRING")
 log() { printf '\n==> %s\n' "$*" >&2; }
 exists() { "${GC[@]}" "$@" >/dev/null 2>&1; }
-on_server() { "${GC[@]}" compute ssh "$VM" --zone "$ZONE" --command "$1"; }
+on_server() { "${GC[@]}" compute ssh --tunnel-through-iap "$VM" --zone "$ZONE" --command "$1"; }
 
 prepare_account() {
   "${GC[@]}" services enable cloudkms.googleapis.com iam.googleapis.com >&2
@@ -103,7 +103,7 @@ import_server_key() {
     --import-method rsa-oaep-3072-sha256-aes-256 --protection-level "$PROTECTION" >&2
   wait_for_state kms import-jobs describe "$job" "${KMS[@]}" ACTIVE
   "${GC[@]}" kms import-jobs describe "$job" "${KMS[@]}" --format 'value(publicKey.pem)' >"$work/job.pem"
-  "${GC[@]}" compute scp "$work/job.pem" "$VM:ca-import-job.pem" --zone "$ZONE" >&2
+  "${GC[@]}" compute scp --tunnel-through-iap "$work/job.pem" "$VM:ca-import-job.pem" --zone "$ZONE" >&2
 
   # On the server: wrap the key (RSA-OAEP over a one-time AES key, AES key wrap over the key).
   # The plain key and the AES key stay in a private temporary folder that is removed at once.
@@ -124,7 +124,7 @@ import_server_key() {
       -K \"\$(sudo od -An -v -tx1 \"\$tmp/aes.bin\" | tr -d ' \\n')\" \
       -in \"\$tmp/key.der\" -out \"\$tmp/wrapped-key.bin\"
     sudo cat \"\$tmp/wrapped-aes.bin\" \"\$tmp/wrapped-key.bin\" > ~/ca-wrapped.bin" >&2
-  "${GC[@]}" compute scp "$VM:ca-wrapped.bin" "$work/ca-wrapped.bin" --zone "$ZONE" >&2
+  "${GC[@]}" compute scp --tunnel-through-iap "$VM:ca-wrapped.bin" "$work/ca-wrapped.bin" --zone "$ZONE" >&2
   on_server "rm -f ~/ca-wrapped.bin" >&2
 
   "${GC[@]}" kms keys versions import "${KMS[@]}" --key "$KEY" --import-job "$job" \

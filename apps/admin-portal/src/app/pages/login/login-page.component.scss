@@ -89,3 +89,14 @@ p {
   color: var(--app-text-muted);
   font-size: 13px;
 }
+
+.login__sso {
+  display: grid;
+  gap: 12px;
+}
+
+.login__sso-divider {
+  color: var(--app-text-muted);
+  font-size: 13px;
+  text-align: center;
+}

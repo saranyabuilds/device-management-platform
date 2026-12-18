@@ -214,7 +214,6 @@ IN_PROGRESS
 
 ```
 MQTT_BROKER_URL=mqtt://mosquitto:1883
-NOTIFICATION_SERVICE_URL=http://notification-service:3004
 DEVICE_REGISTRY_URL=http://device-api:8080
 FIRMWARE_API_URL=http://firmware-api:3001
 ```

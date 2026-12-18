@@ -76,3 +76,59 @@ export async function waitFor<T>(
   const reason = lastError instanceof Error ? `: ${lastError.message}` : '';
   throw new Error(`Timed out after ${timeoutMs / 1000}s waiting for ${description}${reason}`);
 }
+
+/**
+ * Reads a server-sent event stream until `accept` returns a value for one of its data events,
+ * then closes it. Pings and `unavailable` events are skipped.
+ */
+export async function nextEvent<T, R>(
+  url: string,
+  token: string,
+  accept: (data: T) => R | undefined,
+  timeoutMs = 30_000,
+): Promise<R> {
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), timeoutMs);
+  try {
+    const response = await fetch(url, {
+      headers: { Accept: 'text/event-stream', Authorization: `Bearer ${token}` },
+      signal: abort.signal,
+    });
+    if (response.status !== 200 || !response.body) {
+      throw new Error(`${url} answered ${response.status}`);
+    }
+    expectEventStream(response);
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) throw new Error(`${url} ended before the expected event`);
+      buffer += decoder.decode(value, { stream: true });
+      const blocks = buffer.split('\n\n');
+      buffer = blocks.pop() ?? '';
+      for (const block of blocks) {
+        const lines = block.split('\n');
+        if (lines.some((line) => line.startsWith('event:'))) continue;
+        const data = lines
+          .filter((line) => line.startsWith('data:'))
+          .map((line) => line.slice(5).trimStart())
+          .join('\n');
+        if (!data) continue;
+        const result = accept(JSON.parse(data) as T);
+        if (result !== undefined) return result;
+      }
+    }
+  } catch (error) {
+    if (abort.signal.aborted) throw new Error(`No matching event from ${url} in ${timeoutMs} ms`);
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    abort.abort();
+  }
+}
+
+function expectEventStream(response: Response): void {
+  const type = response.headers.get('content-type') ?? '';
+  if (!type.startsWith('text/event-stream')) throw new Error(`Not an event stream: ${type}`);
+}

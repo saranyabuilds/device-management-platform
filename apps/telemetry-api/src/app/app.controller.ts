@@ -7,6 +7,7 @@ import {
   Param,
   Post,
   Query,
+  Sse,
 } from '@nestjs/common';
 import {
   Permissions,
@@ -48,10 +49,28 @@ export class AppController {
     return this.telemetryService.getSummary();
   }
 
+  /** The same summary pushed as server-sent events whenever it changes. */
+  @RequirePermission(Permissions.TELEMETRY_READ)
+  @Sse('telemetry/summary/stream')
+  summaryStream() {
+    return this.telemetryService.summaryStream();
+  }
+
   @RequirePermission(Permissions.TELEMETRY_READ)
   @Get('telemetry/devices/:deviceId')
   history(@Param('deviceId') deviceId: string, @Query('limit') limit = '100') {
     return this.telemetryService.getDeviceHistory(deviceId, Number(limit));
+  }
+
+  /** Hourly min/avg/max per metric; ?from and ?to are ISO 8601 times (default: last 7 days). */
+  @RequirePermission(Permissions.TELEMETRY_READ)
+  @Get('telemetry/devices/:deviceId/hourly')
+  hourly(
+    @Param('deviceId') deviceId: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ) {
+    return this.telemetryService.getDeviceHourly(deviceId, from, to);
   }
 
   /** ?status=active (default: open or acknowledged), OPEN, ACKNOWLEDGED, RESOLVED or all. */

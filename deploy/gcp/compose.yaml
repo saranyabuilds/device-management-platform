@@ -43,8 +43,14 @@ services:
     build:
       context: ../../services/device-api
     image: dmp-device-api:demo
+    networks:
+      default:
+        # Allowed to reach the metadata server, for the service account token that signs with
+        # the device CA key in Cloud KMS (see metadata-guard.sh).
+        ipv4_address: 172.30.0.10
     environment:
-      POSTGRES_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-device_management}
+      # Cloud SQL (private IP, TLS) when POSTGRES_HOST is set; otherwise the postgres container.
+      POSTGRES_URL: jdbc:postgresql://${POSTGRES_HOST:-postgres}:5432/${POSTGRES_DB:-device_management}?sslmode=${POSTGRES_JDBC_SSLMODE:-disable}
       POSTGRES_USER: ${POSTGRES_USER:-dmp_user}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
       REDIS_URL: redis://redis:6379
@@ -58,6 +64,15 @@ services:
       DEVICE_CA_BROKER_HOSTNAMES: mqtt
       # The CA key in Cloud KMS (set by deploy.sh); the server's service account may sign with it.
       DEVICE_CA_KMS_KEY: ${DEVICE_CA_KMS_KEY:-}
+      # No Swagger UI or OpenAPI document in production.
+      API_DOCS_ENABLED: 'false'
+      # Single sign-on (off while OIDC_ISSUER is empty): set the OIDC_* values in demo.env.
+      OIDC_ISSUER: ${OIDC_ISSUER:-}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+      OIDC_DISPLAY_NAME: ${OIDC_DISPLAY_NAME:-Google}
+      OIDC_ROLE_MAPPING: ${OIDC_ROLE_MAPPING:-}
+      OIDC_REDIRECT_BASE_URL: https://${SITE_HOST}
       # The portal is served from this address; browsers send it as the Origin of API calls.
       APP_CORS_ALLOWED_ORIGINS: https://${SITE_HOST}
       ADMIN_USER_PASSWORD: ${ADMIN_USER_PASSWORD:?set ADMIN_USER_PASSWORD}
@@ -86,6 +101,7 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+        required: false
       redis:
         condition: service_healthy
       kafka:
@@ -97,15 +113,22 @@ services:
       context: ../..
       dockerfile: apps/firmware-api/Dockerfile
     image: dmp-firmware-api:demo
+    networks:
+      default:
+        # Allowed to reach the metadata server (firmware signing key in Cloud KMS).
+        ipv4_address: 172.30.0.11
     environment:
-      FIRMWARE_DATABASE_URL: &database-url postgresql://${POSTGRES_USER:-dmp_user}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-device_management}
+      # TLS to Cloud SQL without checking its certificate (Google's own CA, private network).
+      FIRMWARE_DATABASE_URL: &database-url postgresql://${POSTGRES_USER:-dmp_user}:${POSTGRES_PASSWORD}@${POSTGRES_HOST:-postgres}:5432/${POSTGRES_DB:-device_management}?sslmode=${POSTGRES_NODE_SSLMODE:-disable}
       CAMPAIGN_DATABASE_URL: *database-url
-      # Uploads and download links go through Caddy, so devices and browsers can open the links.
-      S3_ENDPOINT: ${S3_ENDPOINT:?set S3_ENDPOINT, normally https://s3.<SITE_HOST>}
-      AWS_REGION: us-east-1
-      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-firmware}
-      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD}
-      FIRMWARE_S3_BUCKET: firmware-artifacts
+      # Firmware images: Cloud Storage through its S3 API (managed-data.sh sets these), or MinIO
+      # through Caddy (https://s3.<SITE_HOST>), so devices and browsers can open download links.
+      S3_ENDPOINT: ${S3_ENDPOINT:?set S3_ENDPOINT}
+      AWS_REGION: ${S3_REGION:-us-east-1}
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-${MINIO_ROOT_USER:-firmware}}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-${MINIO_ROOT_PASSWORD}}
+      FIRMWARE_S3_BUCKET: ${FIRMWARE_S3_BUCKET:-firmware-artifacts}
+      S3_SERVER_SIDE_ENCRYPTION: ${S3_SERVER_SIDE_ENCRYPTION:-AES256}
       PRESIGNED_URL_EXPIRATION_SECONDS: '900'
       MQTT_BROKER_URL: mqtt://mqtt:1883
       MQTT_USERNAME: firmware-api
@@ -115,7 +138,10 @@ services:
       JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET}
       DEVICE_REGISTRY_EMAIL: admin@example.com
       DEVICE_REGISTRY_PASSWORD: ${ADMIN_USER_PASSWORD}
-      # Kept on the firmware_keys volume, so uploads stay verifiable across restarts.
+      # The signing key in Cloud KMS (set by managed-data.sh). The firmware_keys volume keeps the
+      # public keys used before, so firmware they signed still verifies; without a KMS key, the
+      # keys there sign.
+      FIRMWARE_SIGNING_KMS_KEY: ${FIRMWARE_SIGNING_KMS_KEY:-}
       FIRMWARE_SIGNING_KEY_DIR: /var/lib/firmware-api/keys
       TRACING_ENABLED: 'true'
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://jaeger:4318/v1/traces
@@ -125,10 +151,12 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+        required: false
       mqtt:
         condition: service_healthy
       minio:
         condition: service_started
+        required: false
       device-api:
         condition: service_healthy
 
@@ -157,6 +185,7 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+        required: false
       mqtt:
         condition: service_healthy
       kafka:
@@ -196,8 +225,11 @@ services:
         condition: service_healthy
 
   # --- Infrastructure ----------------------------------------------------------------------------
+  # Used until the data moves to Cloud SQL (setup.sh enables the local-db profile while
+  # POSTGRES_HOST is empty); the postgres_data volume is kept for a rollback.
   postgres:
     <<: *restart
+    profiles: [local-db]
     image: postgres:16-alpine
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-device_management}
@@ -281,8 +313,10 @@ services:
         condition: service_healthy
 
   # Firmware storage (S3 API). The KMS key enables the server-side encryption firmware-api asks for.
+  # Used until firmware moves to Cloud Storage (profile local-storage); minio_data is kept.
   minio:
     <<: *restart
+    profiles: [local-storage]
     image: bitnamilegacy/minio:2025.5.24
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-firmware}
@@ -389,6 +423,14 @@ services:
     depends_on:
       mqtt:
         condition: service_healthy
+
+networks:
+  default:
+    # A fixed range, so metadata-guard.sh can tell the containers apart by address.
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+          ip_range: 172.30.0.128/25
 
 volumes:
   caddy_data:

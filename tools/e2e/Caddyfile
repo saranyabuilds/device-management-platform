@@ -1,0 +1,22 @@
+# The portal and the APIs on one address, as deploy/gcp/Caddyfile serves them (without HTTPS),
+# for the browser tests.
+:8080 {
+	handle /api/v1/firmware* {
+		reverse_proxy firmware-api:3001
+	}
+	handle /api/v1/campaigns* {
+		reverse_proxy firmware-api:3001
+	}
+	handle /api/v1/audit-logs* {
+		reverse_proxy firmware-api:3001
+	}
+	handle /api/v1/telemetry* {
+		reverse_proxy telemetry-api:3002
+	}
+	handle /api/v1/* {
+		reverse_proxy device-api:8080
+	}
+	handle {
+		reverse_proxy admin-portal:8080
+	}
+}

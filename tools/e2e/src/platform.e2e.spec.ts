@@ -4,7 +4,7 @@
  * fleet, watch the rollout fail and roll back, raise a device alert, then read the audit trail.
  */
 import { randomBytes } from 'node:crypto';
-import { accounts, request, signIn, urls, waitFor } from './support/platform';
+import { accounts, nextEvent, request, signIn, urls, waitFor } from './support/platform';
 
 const MODEL = 'SENSOR-HUB-X1';
 const FLEET_SIZE = 5;
@@ -108,6 +108,14 @@ describe('sign-in and permissions', () => {
     viewerToken = await signIn(accounts.viewer);
   });
 
+  it('offers single sign-on through the configured provider', async () => {
+    const settings = await request<{ enabled: boolean; name: string }>(
+      'GET',
+      `${urls.deviceApi}/api/v1/auth/sso`,
+    );
+    expect(settings.body).toEqual({ enabled: true, name: 'E2E IdP' });
+  });
+
   it('refuses a wrong password', async () => {
     const response = await request('POST', `${urls.deviceApi}/api/v1/auth/login`, {
       json: { email: accounts.admin.email, password: 'not-the-password' },
@@ -162,6 +170,18 @@ describe('device fleet', () => {
       return summary.body.onlineDeviceCount >= FLEET_SIZE ? true : undefined;
     });
   });
+
+  it('pushes the fleet summary as server-sent events, to signed-in users only', async () => {
+    const stream = `${urls.telemetryApi}/api/v1/telemetry/summary/stream`;
+    expect((await fetch(stream)).status).toBe(401);
+
+    const online = await nextEvent<{ onlineDeviceCount: number }, number>(
+      stream,
+      viewerToken,
+      (summary) => summary.onlineDeviceCount,
+    );
+    expect(online).toBeGreaterThanOrEqual(FLEET_SIZE);
+  });
 });
 
 describe('firmware release', () => {
@@ -207,7 +227,14 @@ describe('OTA campaign', () => {
     campaignId = created.body.id;
   });
 
-  it('pauses when the devices report failures, and rolls them back', async () => {
+  it('pushes the start of the campaign to a page watching it', async () => {
+    type Pushed = { campaign: { status: string } | null };
+    const stream = `${urls.firmwareApi}/api/v1/campaigns/${campaignId}/stream`;
+    const before = await nextEvent<Pushed, string>(stream, viewerToken, (e) => e.campaign?.status);
+
+    const started = nextEvent<Pushed, string>(stream, viewerToken, (e) =>
+      e.campaign && e.campaign.status !== before ? e.campaign.status : undefined,
+    );
     const trigger = await request<{ totalDevices: number }>(
       'POST',
       `${urls.firmwareApi}/api/v1/campaigns/${campaignId}/trigger`,
@@ -218,7 +245,10 @@ describe('OTA campaign', () => {
     expect(trigger.status).toBe(201);
     // Targets are resolved when the campaign starts.
     expect(trigger.body.totalDevices).toBe(FLEET_SIZE);
+    expect(await started).not.toBe(before);
+  });
 
+  it('pauses when the devices report failures, and rolls them back', async () => {
     const report = await waitFor('the campaign to pause and roll back', async () => {
       const current = await request<CampaignReport>(
         'GET',

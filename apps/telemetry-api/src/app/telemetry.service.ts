@@ -1,4 +1,10 @@
-import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  Logger,
+  OnModuleDestroy,
+  OnModuleInit,
+} from '@nestjs/common';
 import mqtt, { MqttClient } from 'mqtt';
 import { Kafka, Consumer, Producer } from 'kafkajs';
 import { Pool } from 'pg';
@@ -11,6 +17,7 @@ import {
   PostgresAlertStore,
 } from './alerts';
 import {
+  HourlyTelemetry,
   MemoryTelemetryStore,
   PostgresTelemetryStore,
   Presence,
@@ -18,12 +25,16 @@ import {
   TelemetryStore,
 } from './telemetry-store';
 import { countFleetFrom, telemetryMessages } from './telemetry-metrics';
+import { LiveEvent, LiveFeed } from '@device-management-platform/shared-utils';
+import { Observable } from 'rxjs';
 
 export type { TelemetryRecord } from './telemetry-store';
 
 const KAFKA_SOURCE = 'telemetry-api';
 const KAFKA_RETRY_MS = 15_000;
 const RECENT_LIMIT = 50;
+/** About three months of hours for one device. */
+const MAX_HOURLY_ROWS = 2_200;
 
 /** An active alert as the fleet summary lists it. */
 export interface HealthAlert {
@@ -47,7 +58,9 @@ export class TelemetryService implements OnModuleInit, OnModuleDestroy {
   /** A device counts as online if it sent a heartbeat within this window. */
   private readonly onlineWindowMs =
     Number(process.env.TELEMETRY_ONLINE_WINDOW_SECONDS ?? 90) * 1000;
-  private readonly retentionDays = Number(process.env.TELEMETRY_RETENTION_DAYS ?? 30);
+  /** Raw readings are kept this long; hourly aggregates of them much longer. */
+  private readonly retentionDays = Number(process.env.TELEMETRY_RETENTION_DAYS ?? 7);
+  private readonly hourlyRetentionDays = Number(process.env.TELEMETRY_HOURLY_RETENTION_DAYS ?? 365);
   private readonly alertRetentionDays = Number(process.env.ALERT_RETENTION_DAYS ?? 90);
   private store: TelemetryStore = new MemoryTelemetryStore(
     Number(process.env.TELEMETRY_MEMORY_RECORDS ?? 1_000),
@@ -60,6 +73,10 @@ export class TelemetryService implements OnModuleInit, OnModuleDestroy {
   private destroyed = false;
   private pool: Pool | null = null;
   private retentionTimer: NodeJS.Timeout | null = null;
+  /** The fleet summary pushed to open dashboards when it changes. */
+  private readonly summaryFeed = new LiveFeed(() => this.getSummary(), {
+    intervalMs: Number(process.env.LIVE_UPDATE_INTERVAL_MS ?? 2_000),
+  });
 
   async onModuleInit(): Promise<void> {
     countFleetFrom(async () => {
@@ -78,6 +95,7 @@ export class TelemetryService implements OnModuleInit, OnModuleDestroy {
     await this.initializeMqtt();
     // Kafka only shares events with other consumers: start without it and keep trying.
     void this.startKafka();
+    void this.applyRetention();
     this.retentionTimer = setInterval(() => void this.applyRetention(), 60 * 60 * 1000);
   }
 
@@ -362,6 +380,18 @@ export class TelemetryService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
+  /** Server-sent events: the fleet summary, each time it changes. */
+  summaryStream(): Observable<LiveEvent> {
+    return this.summaryFeed.stream();
+  }
+
+  /** Hourly aggregates of a device's readings, by default for the last 7 days. */
+  getDeviceHourly(deviceId: string, from?: string, to?: string): Promise<HourlyTelemetry[]> {
+    const end = parseTime(to) ?? new Date();
+    const start = parseTime(from) ?? new Date(end.getTime() - 7 * 24 * 3_600_000);
+    return this.store.hourly(deviceId, start, end, MAX_HOURLY_ROWS);
+  }
+
   listAlerts(query: AlertQuery): Promise<DeviceAlert[]> {
     return this.alerts.list(query);
   }
@@ -376,12 +406,22 @@ export class TelemetryService implements OnModuleInit, OnModuleDestroy {
 
   private async applyRetention(): Promise<void> {
     try {
+      // Roll up first: raw readings are deleted only once their hours are aggregated.
+      await this.store.rollUpHours();
       await this.store.deleteOlderThan(this.retentionDays);
+      await this.store.deleteHourlyOlderThan(this.hourlyRetentionDays);
       await this.alerts.deleteResolvedOlderThan(this.alertRetentionDays);
     } catch (error) {
       this.logger.warn(`Retention cleanup failed: ${(error as Error).message}`);
     }
   }
+}
+
+function parseTime(value: string | undefined): Date | undefined {
+  if (!value) return undefined;
+  const time = new Date(value);
+  if (Number.isNaN(time.getTime())) throw new BadRequestException(`Not a date: ${value}`);
+  return time;
 }
 
 function numberValue(value: unknown): number | undefined {

@@ -72,6 +72,22 @@
       </button>
     </form>
 
+    @if (ssoProvider(); as provider) {
+      <div class="login__sso">
+        <span class="login__sso-divider">or</span>
+        <button
+          mat-stroked-button
+          type="button"
+          (click)="signInWithProvider()"
+          [disabled]="submitting()"
+          data-testid="login-sso"
+        >
+          <mat-icon>badge</mat-icon>
+          Sign in with {{ provider }}
+        </button>
+      </div>
+    }
+
     @if (demoAccounts.length > 0) {
       <div class="login__demo">
         <span class="login__demo-label">Demo accounts (dev only):</span>

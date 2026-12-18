@@ -44,4 +44,16 @@ public class UserEntity {
 
   @Column(name = "updated_at", nullable = false)
   private LocalDateTime updatedAt;
+
+  /** The OIDC issuer this user signs in with, if any. */
+  @Column(name = "identity_provider", length = 500)
+  private String identityProvider;
+
+  /** The user's subject ("sub") at that issuer. */
+  @Column(name = "external_subject", length = 255)
+  private String externalSubject;
+
+  /** Created by single sign-on: roles follow the provider's groups at each sign-in. */
+  @Column(name = "roles_from_provider", nullable = false)
+  private boolean rolesFromProvider;
 }

@@ -23,6 +23,10 @@ import { CampaignRepositoryService } from './campaign.repository';
 import { countCampaignsFrom, otaDeviceResults } from './ota-metrics';
 import { AuditService } from './audit.service';
 import { currentActor } from '@device-management-platform/auth';
+import { LiveEvent, LiveFeed, LiveFeeds } from '@device-management-platform/shared-utils';
+import { Observable } from 'rxjs';
+
+const LIVE_UPDATE_INTERVAL_MS = Number(process.env.LIVE_UPDATE_INTERVAL_MS ?? 2_000);
 
 interface DeviceStatus {
   deviceId: string;
@@ -136,6 +140,17 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
   /** Campaigns this copy is changing right now, with the nesting depth. */
   private readonly lockedHere = new Map<string, number>();
   private scheduler: NodeJS.Timeout | null = null;
+  /** Pushed to open campaign pages when they change (any copy may have changed them). */
+  private readonly listFeed = new LiveFeed(() => this.listCampaigns(), {
+    intervalMs: LIVE_UPDATE_INTERVAL_MS,
+  });
+  private readonly detailFeeds = new LiveFeeds(
+    async (id) => ({
+      campaign: (await this.getCampaign(id)) ?? null,
+      report: await this.getCampaignReport(id),
+    }),
+    { intervalMs: LIVE_UPDATE_INTERVAL_MS },
+  );
 
   constructor(
     private readonly firmwareService: FirmwareService,
@@ -351,6 +366,16 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
   async listCampaigns(): Promise<StoredCampaign[]> {
     await this.refreshAllCampaigns();
     return Array.from(this.campaigns.values());
+  }
+
+  /** Server-sent events: the campaign list, each time it changes. */
+  campaignsStream(): Observable<LiveEvent> {
+    return this.listFeed.stream();
+  }
+
+  /** Server-sent events: `{ campaign, report }`, each time either changes; campaign null if gone. */
+  campaignStream(id: string): Observable<LiveEvent> {
+    return this.detailFeeds.stream(id);
   }
 
   async deleteCampaign(id: string): Promise<void> {

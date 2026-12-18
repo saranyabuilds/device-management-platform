@@ -94,10 +94,12 @@ jobs:
       - name: End-to-end tests
         run: pnpm e2e
 
-      - name: Upload container logs
+      - name: Upload container logs and browser traces
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: e2e-logs
-          path: dist/e2e-logs
+          path: |
+            dist/e2e-logs
+            dist/e2e-browser
           retention-days: 7

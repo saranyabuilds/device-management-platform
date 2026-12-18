@@ -1,5 +1,6 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { generateKeyPairSync } from 'crypto';
+import { FakeKms } from './testing/fake-kms';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -50,9 +51,9 @@ describe('CryptoService', () => {
   });
 
   describe('signFirmware', () => {
-    it('should sign firmware with RSA-2048', () => {
+    it('should sign firmware with RSA-2048', async () => {
       const buffer = Buffer.from('test firmware content');
-      const result = service.signFirmware(buffer);
+      const result = await service.signFirmware(buffer);
 
       expect(result).toBeDefined();
       expect(result.signature).toBeDefined();
@@ -86,9 +87,9 @@ describe('CryptoService', () => {
       rmSync(keyDir, { recursive: true, force: true });
     });
 
-    it('creates a key on first start and keeps signing with it after a restart', () => {
+    it('creates a key on first start and keeps signing with it after a restart', async () => {
       const first = new CryptoService();
-      const { signature } = first.signFirmware(firmware);
+      const { signature } = await first.signFirmware(firmware);
 
       const restarted = new CryptoService();
 
@@ -98,12 +99,12 @@ describe('CryptoService', () => {
       expect(statSync(privateKeyFile).mode & 0o777).toBe(0o600);
     });
 
-    it('keeps rotated keys, so firmware signed before and after a rotation verifies after a restart', () => {
+    it('keeps rotated keys, so firmware signed before and after a rotation verifies after a restart', async () => {
       const service = new CryptoService();
       const oldKeyId = service.getPublicKeyId();
-      const signedBefore = service.signFirmware(firmware).signature;
-      const { publicKeyId: newKeyId } = service.rotateSigningKey('tester');
-      const signedAfter = service.signFirmware(firmware).signature;
+      const signedBefore = (await service.signFirmware(firmware)).signature;
+      const { publicKeyId: newKeyId } = await service.rotateSigningKey('tester');
+      const signedAfter = (await service.signFirmware(firmware)).signature;
 
       const restarted = new CryptoService();
 
@@ -153,5 +154,88 @@ describe('CryptoService', () => {
     } finally {
       process.env = savedEnv;
     }
+  });
+
+  describe('signing key in Cloud KMS (FIRMWARE_SIGNING_KMS_KEY)', () => {
+    const firmware = Buffer.from('firmware image');
+    const savedEnv = { ...process.env };
+    const key = 'projects/p/locations/l/keyRings/r/cryptoKeys/firmware-signing';
+    let kms: FakeKms;
+    let keyDir: string;
+
+    beforeEach(async () => {
+      kms = await FakeKms.start(key);
+      keyDir = mkdtempSync(join(tmpdir(), 'signing-keys-'));
+      process.env = { ...savedEnv };
+      process.env.FIRMWARE_SIGNING_KMS_KEY = key;
+      process.env.FIRMWARE_SIGNING_KEY_DIR = keyDir;
+      process.env.CLOUD_KMS_ENDPOINT = kms.url;
+      process.env.GCE_METADATA_ENDPOINT = kms.url;
+    });
+
+    afterEach(async () => {
+      process.env = { ...savedEnv };
+      rmSync(keyDir, { recursive: true, force: true });
+      await kms.stop();
+    });
+
+    async function started(): Promise<CryptoService> {
+      const service = new CryptoService();
+      await service.onModuleInit();
+      service.onModuleDestroy();
+      return service;
+    }
+
+    it('signs with the newest version; the signature verifies with its public key', async () => {
+      kms.addVersion();
+      const service = await started();
+
+      const { signature } = await service.signFirmware(firmware);
+
+      expect(service.getPublicKeyId()).toBe('firmware-signing-v2');
+      expect(service.verifyFirmware(firmware, signature, 'firmware-signing-v2')).toBe(true);
+      expect(kms.signatures).toBeGreaterThan(0);
+      expect(kms.tokenRequests).toBe(1);
+    });
+
+    it('keeps verifying firmware signed by the keys used before the move to KMS', async () => {
+      // A key created in the folder before KMS was configured.
+      delete process.env.FIRMWARE_SIGNING_KMS_KEY;
+      const local = new CryptoService();
+      const oldSignature = (await local.signFirmware(firmware)).signature;
+      process.env.FIRMWARE_SIGNING_KMS_KEY = key;
+
+      const service = await started();
+
+      expect(service.verifyFirmware(firmware, oldSignature, local.getPublicKeyId())).toBe(true);
+      expect(
+        service
+          .getPublicKeys()
+          .map((k) => k.publicKeyId)
+          .sort(),
+      ).toEqual([local.getPublicKeyId(), 'firmware-signing-v1'].sort());
+    });
+
+    it('rotates by adding a key version, and the previous version still verifies', async () => {
+      const service = await started();
+      const signedBefore = (await service.signFirmware(firmware)).signature;
+
+      const rotated = await service.rotateSigningKey('tester');
+      const signedAfter = (await service.signFirmware(firmware)).signature;
+
+      expect(rotated.publicKeyId).toBe('firmware-signing-v2');
+      expect(service.verifyFirmware(firmware, signedBefore, 'firmware-signing-v1')).toBe(true);
+      expect(service.verifyFirmware(firmware, signedAfter, 'firmware-signing-v2')).toBe(true);
+      expect(service.verifyFirmware(firmware, signedAfter, 'firmware-signing-v1')).toBe(false);
+    });
+
+    it('refuses to start without an enabled version, or when KMS signs wrongly', async () => {
+      kms.disableAll();
+      await expect(started()).rejects.toThrow(/no enabled version/);
+
+      kms.addVersion();
+      kms.corruptSignatures = true;
+      await expect(started()).rejects.toThrow(/corrupted|does not sign correctly/);
+    });
   });
 });

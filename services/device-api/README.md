@@ -272,8 +272,7 @@ Local defaults are defined in `application.yml` and can be overridden with envir
 
 - `JWT_ISSUER`, `JWT_SECRET`, `JWT_ACCESS_TOKEN_TTL`, `JWT_CLOCK_SKEW`
 - `REFRESH_TOKEN_TTL`
-- `OAUTH2_CLIENT_ID`, `OAUTH2_CLIENT_SECRET`
-- `OAUTH2_AUTHORIZATION_URI`, `OAUTH2_TOKEN_URI`, `OAUTH2_JWK_SET_URI`, `OAUTH2_USER_INFO_URI`
+- `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, `OIDC_DISPLAY_NAME`, `OIDC_REDIRECT_BASE_URL`, `OIDC_ROLE_MAPPING`, `OIDC_GROUPS_CLAIM`, `OIDC_REQUIRE_VERIFIED_EMAIL`: single sign-on (off while `OIDC_ISSUER` is empty)
 - `PASSWORD_MIN_LENGTH`, `PASSWORD_REQUIRE_UPPERCASE`, `PASSWORD_REQUIRE_LOWERCASE`, `PASSWORD_REQUIRE_DIGIT`, `PASSWORD_REQUIRE_SPECIAL`
 - `DEVICE_SERIAL_MIN_LENGTH`, `DEVICE_SERIAL_MAX_LENGTH`, `DEVICE_SERIAL_ALLOWED_PATTERN`
 - `DEVICE_CERTIFICATE_ISSUER_NAME`, `DEVICE_CERTIFICATE_ISSUER_ID`, `DEVICE_CERTIFICATE_VALIDITY`
@@ -382,7 +381,7 @@ docker run -p 8080:8080 device-api:1.0.0
 
 ## Reusing This Pattern
 
-Future services such as `firmware-api`, `user-api`, `notification-service`, and `audit-service` should follow the same package layout under `services/`:
+Future Java services should follow the same package layout under `services/`:
 
 ```text
 com.devicemanagement.<service>

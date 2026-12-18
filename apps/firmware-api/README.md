@@ -202,8 +202,12 @@ AWS_ACCESS_KEY_ID=<key>
 AWS_SECRET_ACCESS_KEY=<secret>
 FIRMWARE_S3_BUCKET=firmware-artifacts
 S3_ENDPOINT=http://minio:9000  # Optional
+S3_SERVER_SIDE_ENCRYPTION=AES256  # "none" for Cloud Storage
+S3_FORCE_PATH_STYLE=true
 
-# Signing Keys
+# Signing Keys: Cloud KMS (preferred), a key folder, or keys in the environment
+FIRMWARE_SIGNING_KMS_KEY=projects/<p>/locations/<r>/keyRings/<ring>/cryptoKeys/firmware-signing
+FIRMWARE_SIGNING_KEY_DIR=/var/lib/firmware-api/keys
 FIRMWARE_SIGNING_PRIVATE_KEY=<private-key-pem>
 FIRMWARE_SIGNING_PUBLIC_KEY=<public-key-pem>
 FIRMWARE_SIGNING_PUBLIC_KEY_ID=prod-key-2026-06

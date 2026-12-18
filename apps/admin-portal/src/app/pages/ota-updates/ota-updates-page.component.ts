@@ -4,7 +4,9 @@ import { FormsModule } from '@angular/forms';
 import { MatTooltipModule } from '@angular/material/tooltip';
 import { Router, RouterLink } from '@angular/router';
 import { AuthService } from '../../core/auth/auth.service';
+import { Subscription } from 'rxjs';
 import { ApiService } from '../../core/http/api.service';
+import { LiveStreamService } from '../../core/http/live-stream.service';
 import { MaterialModule } from '../../shared/material/material.module';
 import {
   PageHeaderComponent,
@@ -45,8 +47,6 @@ const STATUS_ORDER = [
   'COMPLETED',
   'CANCELLED',
 ];
-
-const REFRESH_MS = 10000;
 
 @Component({
   imports: [
@@ -430,7 +430,8 @@ export class OtaUpdatesPageComponent implements OnInit, OnDestroy {
   private cdr = inject(ChangeDetectorRef);
 
   readonly canWrite = this.auth.hasPermission('CAMPAIGN_WRITE');
-  private timer: ReturnType<typeof setInterval> | null = null;
+  private live = inject(LiveStreamService);
+  private updates: Subscription | null = null;
 
   campaigns: CampaignSummary[] = [];
   firmwareNames: Record<string, string> = {};
@@ -444,8 +445,14 @@ export class OtaUpdatesPageComponent implements OnInit, OnDestroy {
 
   ngOnInit(): void {
     this.loadCampaigns();
-    // Keep statuses current while the page is open; failures here show no message.
-    this.timer = setInterval(() => this.loadCampaigns(true), REFRESH_MS);
+    // firmware-api pushes the list whenever a campaign changes; failures here show no message.
+    this.updates = this.live.watch<CampaignSummary[]>('campaigns/stream').subscribe((update) => {
+      if (update.kind === 'value') this.showCampaigns(update.value);
+      else {
+        this.stale = true;
+        this.cdr.markForCheck();
+      }
+    });
     this.api
       .getFirmwareCatalog<Array<{ id: string; modelId: string; version: string }>>()
       .subscribe({
@@ -459,7 +466,7 @@ export class OtaUpdatesPageComponent implements OnInit, OnDestroy {
   }
 
   ngOnDestroy(): void {
-    if (this.timer) clearInterval(this.timer);
+    this.updates?.unsubscribe();
   }
 
   /** One tab per status present, in STATUS_ORDER, then any status not listed there. */
@@ -516,14 +523,7 @@ export class OtaUpdatesPageComponent implements OnInit, OnDestroy {
       this.error = false;
     }
     this.api.get<CampaignSummary[]>('campaigns', undefined, { silent: background }).subscribe({
-      next: (campaigns) => {
-        this.campaigns = campaigns;
-        this.loading = false;
-        this.error = false;
-        this.stale = false;
-        this.lastUpdated = new Date();
-        this.cdr.markForCheck();
-      },
+      next: (campaigns) => this.showCampaigns(campaigns),
       error: () => {
         if (background) {
           this.stale = true;
@@ -534,6 +534,15 @@ export class OtaUpdatesPageComponent implements OnInit, OnDestroy {
         this.cdr.markForCheck();
       },
     });
+  }
+
+  private showCampaigns(campaigns: CampaignSummary[]): void {
+    this.campaigns = campaigns;
+    this.loading = false;
+    this.error = false;
+    this.stale = false;
+    this.lastUpdated = new Date();
+    this.cdr.markForCheck();
   }
 
   createCampaign(): void {

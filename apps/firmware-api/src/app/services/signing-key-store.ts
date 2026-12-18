@@ -72,6 +72,16 @@ export class SigningKeyStore {
     };
   }
 
+  /** Every public key in the folder, by key ID (none if the folder does not exist). */
+  publicKeys(): Map<string, string> {
+    const keys = new Map<string, string>();
+    if (!existsSync(this.dir)) return keys;
+    for (const id of this.publicKeyIds()) {
+      keys.set(id, readFileSync(join(this.dir, `${id}${PUBLIC_SUFFIX}`), 'utf8'));
+    }
+    return keys;
+  }
+
   /** Write a key's files, then make it the current key. */
   save(key: SigningKey): void {
     assertKeyId(key.publicKeyId);

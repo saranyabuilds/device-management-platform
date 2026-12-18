@@ -91,7 +91,7 @@ export class FirmwareService implements OnModuleInit {
     const sha256Checksum = this.cryptoService.computeSha256(fileBuffer);
 
     // Sign the firmware
-    const { signature: signatureBase64 } = this.cryptoService.signFirmware(fileBuffer);
+    const { signature: signatureBase64 } = await this.cryptoService.signFirmware(fileBuffer);
 
     // Generate S3 key with versioning
     const s3Key = `${request.modelId}/${request.version}/${randomUUID()}-${request.file.originalname}`;

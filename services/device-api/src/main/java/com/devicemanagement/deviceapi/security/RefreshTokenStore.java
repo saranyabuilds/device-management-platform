@@ -35,10 +35,16 @@ public class RefreshTokenStore {
 
   @Transactional
   public IssuedRefreshToken issue(String userId) {
+    return issue(userId, authProperties.refreshToken().ttl());
+  }
+
+  /** A token that expires sooner, for example to hand a new session to the portal. */
+  @Transactional
+  public IssuedRefreshToken issue(String userId, java.time.Duration ttl) {
     byte[] secret = new byte[32];
     RANDOM.nextBytes(secret);
     String token = Base64.getUrlEncoder().withoutPadding().encodeToString(secret);
-    Instant expiresAt = clock.instant().plus(authProperties.refreshToken().ttl());
+    Instant expiresAt = clock.instant().plus(ttl);
     repository.save(
         new RefreshTokenEntity(hash(token), userId, utc(expiresAt), false, utc(clock.instant())));
     return new IssuedRefreshToken(token, expiresAt);

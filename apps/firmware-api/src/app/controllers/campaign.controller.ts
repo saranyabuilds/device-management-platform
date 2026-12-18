@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Param, Post, Put } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Post, Put, Sse } from '@nestjs/common';
 import {
   CampaignDeviceStatus,
   CreateCampaignRequest,
@@ -28,6 +28,13 @@ export class CampaignController {
   @Get()
   async list() {
     return this.campaignService.listCampaigns();
+  }
+
+  /** The list pushed as server-sent events whenever it changes. Declared before ':id'. */
+  @RequirePermission(Permissions.CAMPAIGN_READ)
+  @Sse('stream')
+  stream() {
+    return this.campaignService.campaignsStream();
   }
 
   @RequirePermission(Permissions.CAMPAIGN_READ)
@@ -64,6 +71,13 @@ export class CampaignController {
   @Post(':id/rollback')
   async rollback(@Param('id') id: string, @Body() body: { deviceIds?: string[] }) {
     return this.campaignService.rollbackFailedDevices(id, body?.deviceIds);
+  }
+
+  /** The campaign and its report, pushed as server-sent events whenever either changes. */
+  @RequirePermission(Permissions.CAMPAIGN_READ)
+  @Sse(':id/stream')
+  campaignStream(@Param('id') id: string) {
+    return this.campaignService.campaignStream(id);
   }
 
   @RequirePermission(Permissions.CAMPAIGN_READ)

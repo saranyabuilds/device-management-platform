@@ -6,7 +6,12 @@ import { AdminUser, AuthService } from '../../core/auth/auth.service';
 import { LoginPageComponent } from './login-page.component';
 
 describe('LoginPageComponent', () => {
-  const authService = { login: jest.fn() };
+  const authService = {
+    login: jest.fn(),
+    singleSignOn: jest.fn(() => of({ enabled: false })),
+    startSingleSignOn: jest.fn(),
+    completeSingleSignOn: jest.fn(() => of(null)),
+  };
   let fixture: ComponentFixture<LoginPageComponent>;
   let component: LoginPageComponent;
 
@@ -15,6 +20,11 @@ describe('LoginPageComponent', () => {
 
   beforeEach(async () => {
     authService.login.mockReset();
+    authService.singleSignOn.mockReturnValue(of({ enabled: false }));
+    authService.startSingleSignOn.mockReset();
+    authService.completeSingleSignOn.mockReset();
+    authService.completeSingleSignOn.mockReturnValue(of(null));
+    history.replaceState(null, '', '/login');
 
     await TestBed.configureTestingModule({
       imports: [LoginPageComponent, NoopAnimationsModule],
@@ -93,5 +103,45 @@ describe('LoginPageComponent', () => {
     component.useDemoAccount({ label: 'Viewer', email: 'viewer@example.com' });
 
     expect(component.form.getRawValue()).toEqual({ email: 'viewer@example.com', password: '' });
+  });
+
+  describe('single sign-on', () => {
+    const render = () => {
+      fixture.destroy();
+      fixture = TestBed.createComponent(LoginPageComponent);
+      component = fixture.componentInstance;
+      fixture.detectChanges();
+    };
+
+    it('should offer no provider button when single sign-on is off', () => {
+      expect(element('login-sso')).toBeNull();
+    });
+
+    it('should offer the provider and start the sign-in there', () => {
+      authService.singleSignOn.mockReturnValue(of({ enabled: true, name: 'Google' }));
+      render();
+
+      const button = element('login-sso') as HTMLButtonElement;
+      expect(button.textContent).toContain('Sign in with Google');
+      button.click();
+      expect(authService.startSingleSignOn).toHaveBeenCalled();
+    });
+
+    it('should finish the sign-in with the handed-over token and clear it from the address', () => {
+      history.replaceState(null, '', '/login#sso=hand-off-token');
+      render();
+
+      expect(authService.completeSingleSignOn).toHaveBeenCalledWith('hand-off-token');
+      expect(window.location.hash).toBe('');
+    });
+
+    it('should explain a refused sign-in', () => {
+      history.replaceState(null, '', '/login#sso_error=no-access');
+      render();
+      fixture.detectChanges();
+
+      expect(element('login-error')?.textContent).toContain('no access to this platform');
+      expect(authService.completeSingleSignOn).not.toHaveBeenCalled();
+    });
   });
 });

@@ -1,8 +1,10 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideNoopAnimations } from '@angular/platform-browser/animations';
 import { provideRouter } from '@angular/router';
-import { of, throwError } from 'rxjs';
+import { of } from 'rxjs';
 import { ApiService } from '../../core/http/api.service';
+import { LiveStreamService } from '../../core/http/live-stream.service';
+import { FakeLiveStream } from '../../core/http/testing/fake-live-stream';
 import { OtaUpdatesPageComponent } from './ota-updates-page.component';
 
 const campaigns = [
@@ -31,6 +33,7 @@ describe('OtaUpdatesPageComponent', () => {
     getFirmwareCatalog: jest.fn(() => of([{ id: 'fw1', modelId: 'FMW1', version: '1.0.0' }])),
   };
   let fixture: ComponentFixture<OtaUpdatesPageComponent>;
+  let live: FakeLiveStream;
 
   const rows = () =>
     Array.from(
@@ -39,7 +42,7 @@ describe('OtaUpdatesPageComponent', () => {
   const text = () => (fixture.nativeElement.textContent as string).replace(/\s+/g, ' ');
 
   beforeEach(async () => {
-    jest.useFakeTimers();
+    live = new FakeLiveStream();
     api.get.mockClear();
     api.get.mockImplementation(() => of(campaigns));
 
@@ -49,6 +52,7 @@ describe('OtaUpdatesPageComponent', () => {
         provideNoopAnimations(),
         provideRouter([]),
         { provide: ApiService, useValue: api },
+        { provide: LiveStreamService, useValue: live },
       ],
     }).compileComponents();
 
@@ -58,7 +62,6 @@ describe('OtaUpdatesPageComponent', () => {
 
   afterEach(() => {
     fixture.destroy();
-    jest.useRealTimers();
   });
 
   it('should list campaigns with targets, stages, firmware names and pause reasons', () => {
@@ -102,15 +105,19 @@ describe('OtaUpdatesPageComponent', () => {
     expect(text()).toContain('No campaigns match.');
   });
 
-  it('should refresh quietly in the background and keep the list when that fails', () => {
-    api.get.mockClear();
-    api.get.mockImplementation(() => throwError(() => new Error('down')));
-
-    jest.advanceTimersByTime(10000);
+  it('should follow the pushed list, and keep it when the stream fails', () => {
+    live.push('campaigns/stream', campaigns.slice(0, 1));
     fixture.detectChanges();
+    expect(rows()).toEqual(['Pilot hubs']);
 
-    expect(api.get).toHaveBeenCalledWith('campaigns', undefined, { silent: true });
-    expect(rows().length).toBe(3);
+    live.fail('campaigns/stream');
+    fixture.detectChanges();
+    expect(rows()).toEqual(['Pilot hubs']);
     expect(text()).toContain('Connection lost');
+  });
+
+  it('should close the stream when the page closes', () => {
+    fixture.destroy();
+    expect(live.open.size).toBe(0);
   });
 });
