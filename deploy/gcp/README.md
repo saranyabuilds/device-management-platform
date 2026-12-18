@@ -71,23 +71,30 @@ A server deployed before the managed services is moved over by the next `deploy.
 The portal can offer "Sign in with Google" next to the password form. Password sign-in keeps
 working.
 
-1. In the Google Cloud console, open **Google Auth Platform** (APIs & Services → OAuth consent
-   screen) and configure it: user type **Internal** for a Google Workspace organisation (only its
-   accounts can sign in), otherwise **External**, with your users added as test users.
-2. **Clients → Create client**, type **Web application**. Add the authorised redirect URI
-   `https://<site>/api/v1/auth/sso/callback`. Copy the client ID and secret.
-3. Add these lines to `/opt/dmp-demo/demo.env` on the server
-   (`gcloud compute ssh dmp-demo --zone us-central1-a --tunnel-through-iap`, then
-   `sudo nano /opt/dmp-demo/demo.env`):
+1. Open **Google Auth Platform** in the console
+   (`https://console.cloud.google.com/auth/overview?project=<project>`) and click **Get started**:
+   an app name, your support email, audience **Internal** for a Google Workspace organisation
+   (only its accounts can sign in) or **External** otherwise, and a contact email. With
+   External, the app stays in **Testing**: add everyone who should sign in under **Audience →
+   Test users**. The platform asks only for `openid`, `email` and `profile`, which need no
+   verification by Google.
+2. **Clients → Create client**, type **Web application**, any name. Under **Authorised redirect
+   URIs** add `https://<site>/api/v1/auth/sso/callback` (`deploy/gcp/sso.sh` prints the exact
+   address). Create it and keep the dialog with the client ID and secret open.
+3. From the repository root run:
 
    ```bash
-   OIDC_ISSUER=https://accounts.google.com
-   OIDC_CLIENT_ID=<client id>
-   OIDC_CLIENT_SECRET=<client secret>
-   OIDC_ROLE_MAPPING=domain:example.com=VIEWER;email:you@example.com=ADMIN
+   deploy/gcp/sso.sh
    ```
 
-4. Run `deploy/gcp/deploy.sh` again. It also saves the changed file in Secret Manager.
+   It asks for the client ID, the client secret (not shown as you type) and the role rules, for
+   example `email:you@gmail.com=ADMIN;email:colleague@gmail.com=VIEWER`. It sends them to the
+   server over SSH input (never on a command line) and runs `deploy.sh`, which saves them in the
+   secrets file and Secret Manager and restarts device-api. The login page then shows **Sign in
+   with Google**.
+
+To change the rules later, run `sso.sh` again; `OIDC_OFF=1 deploy/gcp/sso.sh` turns sign-in with
+Google off. Password sign-in keeps working either way.
 
 `OIDC_ROLE_MAPPING` decides who may sign in and with which roles: rules of the form
 `<match>=<ROLE>`, separated by `;`, where the match is `email:<address>`, `domain:<domain>`,
@@ -102,15 +109,15 @@ roles, and an admin can change any user's roles later in **Users**.
 | -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Deploy code changes                                      | `deploy/gcp/deploy.sh` (copies the code, rebuilds, restarts)                                                                                                                                                               |
 | Open Grafana, Prometheus, Jaeger and the device controls | `deploy/gcp/tunnel.sh`, then the URLs it prints                                                                                                                                                                            |
-| Stop the server to save credit                           | `gcloud compute instances stop dmp-demo --zone us-central1-a`                                                                                                                                                              |
-| Start it again                                           | `gcloud compute instances start dmp-demo --zone us-central1-a` (everything restarts by itself)                                                                                                                             |
+| Stop the server and the database to save credit          | `deploy/gcp/power.sh stop`                                                                                                                                                                                                 |
+| Start them again                                         | `deploy/gcp/power.sh start` (everything restarts by itself); `power.sh status` shows both                                                                                                                                  |
 | See service status or logs                               | `gcloud compute ssh dmp-demo --zone us-central1-a --tunnel-through-iap`, then `sudo docker compose -f device-management-platform/deploy/gcp/compose.yaml --env-file /opt/dmp-demo/demo.env ps` (or `logs -f firmware-api`) |
 | Delete everything                                        | See "Deleting everything" below                                                                                                                                                                                            |
 
 A stopped server costs only its disk (about $3 a month) and its reserved IP address (about $7 a
-month while not attached to a running server). Cloud SQL keeps running, and costing about $10 a
-month, until you stop it too: `gcloud sql instances patch dmp-demo-db --activation-policy NEVER`
-(`ALWAYS` to start it again).
+month while not attached to a running server). `power.sh stop` also stops Cloud SQL (about $10 a
+month while running), leaving only its storage to pay for; stopping just the server with
+`gcloud compute instances stop` would leave the database running.
 
 ### Deleting everything
 

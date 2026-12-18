@@ -147,8 +147,21 @@ WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "$WORK_DIR"' EXIT
 ARCHIVE="$WORK_DIR/dmp-demo.tgz"
 REPO_ROOT="$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
-(cd "$REPO_ROOT" && git ls-files -z --cached --others --exclude-standard |
-  COPYFILE_DISABLE=1 tar --null -czf "$ARCHIVE" -T -)
+# Tracked files, plus new files git does not ignore, except any new file holding a private key
+# (a local certificate or signing key must never reach the server by accident).
+FILES="$WORK_DIR/files"
+(
+  cd "$REPO_ROOT"
+  git ls-files -z --cached
+  git ls-files -z --others --exclude-standard | while IFS= read -r -d '' file; do
+    if grep -q 'PRIVATE KEY' "$file" 2>/dev/null; then
+      echo "Not copying $file (it holds a private key and is not in git)" >&2
+    else
+      printf '%s\0' "$file"
+    fi
+  done
+) >"$FILES"
+(cd "$REPO_ROOT" && COPYFILE_DISABLE=1 tar --null -czf "$ARCHIVE" -T "$FILES")
 "${SCP[@]}" "$ARCHIVE" "$VM:dmp-demo.tgz" --zone "$ZONE"
 
 log "Running setup on the server"

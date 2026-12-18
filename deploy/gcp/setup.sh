@@ -111,12 +111,28 @@ EOF
 setting() { sudo grep -E "^$1=" "$ENV_FILE" | head -1 | cut -d= -f2- || true; }
 
 # Sets NAME=VALUE in the secrets file, replacing an earlier value.
+# The value goes in on stdin (never on a command line, any characters allowed); the file is
+# replaced atomically and stays readable by root only.
 save_setting() {
-  if sudo grep -q "^$1=" "$ENV_FILE"; then
-    sudo sed -i "s|^$1=.*|$1=$2|" "$ENV_FILE"
-  else
-    echo "$1=$2" | sudo tee -a "$ENV_FILE" >/dev/null
-  fi
+  printf '%s' "$2" | sudo python3 -c '
+import os, sys
+name, path = sys.argv[1], sys.argv[2]
+value = sys.stdin.read()
+lines = open(path).read().splitlines() if os.path.exists(path) else []
+line = f"{name}={value}"
+found = False
+for i, current in enumerate(lines):
+    if current.startswith(name + "="):
+        lines[i], found = line, True
+        break
+if not found:
+    lines.append(line)
+temp = path + ".new"
+fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w") as f:
+    f.write("\n".join(lines) + "\n")
+os.replace(temp, path)
+' "$1" "$ENV_FILE"
 }
 
 save_ca_key_setting() {
