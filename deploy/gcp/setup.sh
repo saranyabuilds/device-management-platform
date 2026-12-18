@@ -316,7 +316,8 @@ move_firmware_files() {
   fi
   log "Copying firmware images from MinIO to gs://$(setting FIRMWARE_S3_BUCKET)"
   local local_storage=("${COMPOSE[@]}" --profile local-storage)
-  "${local_storage[@]}" up -d minio
+  # Recreated so it joins the current network under its service name (data is on its volume).
+  "${local_storage[@]}" up -d --force-recreate minio
   local work=/var/tmp/dmp-firmware-copy
   sudo rm -rf "$work" && sudo install -d -m 700 "$work"
   # MinIO configures itself and restarts once before it answers: retry for up to 2 minutes.
