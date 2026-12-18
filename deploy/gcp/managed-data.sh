@@ -20,7 +20,6 @@
 # Needs PROJECT, REGION, ZONE and VM in the environment (deploy.sh sets them).
 # Options: DB_TIER [db-f1-micro], CA_KMS_PROTECTION [hsm] (also used for the firmware key).
 set -euo pipefail
-shopt -s inherit_errexit
 
 : "${PROJECT:?}" "${REGION:?}" "${ZONE:?}" "${VM:?}"
 KEYRING="${CA_KMS_KEYRING:-$VM}"
@@ -192,12 +191,18 @@ database() {
 main() {
   enable_apis
   # Everything is prepared before anything is sent, so a failure part-way sends nothing.
-  local settings
-  settings="$(firmware_signing_key)"$'\n'
-  settings+="$(secrets_store)"$'\n'
-  settings+="$(firmware_bucket)"$'\n'
-  settings+="$(database)"$'\n'
-  printf '%s' "$settings" | grep -v '^$' | send_settings
+  # The settings collect in a private temporary file (not $(...), whose failures bash 3.2, the
+  # macOS default, would not stop on).
+  SETTINGS=$(mktemp)
+  chmod 600 "$SETTINGS"
+  trap 'rm -f "$SETTINGS"' EXIT
+  {
+    firmware_signing_key
+    secrets_store
+    firmware_bucket
+    database
+  } >"$SETTINGS"
+  grep -v '^$' "$SETTINGS" | send_settings
   log "Managed services ready; setup.sh moves the data across"
 }
 
