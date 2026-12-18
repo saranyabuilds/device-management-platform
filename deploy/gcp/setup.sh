@@ -317,12 +317,19 @@ move_firmware_files() {
   log "Copying firmware images from MinIO to gs://$(setting FIRMWARE_S3_BUCKET)"
   local local_storage=("${COMPOSE[@]}" --profile local-storage)
   "${local_storage[@]}" up -d minio
-  sleep 10
   local work=/var/tmp/dmp-firmware-copy
   sudo rm -rf "$work" && sudo install -d -m 700 "$work"
-  with_env 2 "AWS_ACCESS_KEY_ID=$(setting MINIO_ROOT_USER)" "AWS_SECRET_ACCESS_KEY=$(setting MINIO_ROOT_PASSWORD)" \
-    --network dmp-demo_default -v "$work:/data" "$AWS_CLI_IMAGE" \
-    s3 sync s3://firmware-artifacts /data --endpoint-url http://minio:9000 --only-show-errors
+  # MinIO configures itself and restarts once before it answers: retry for up to 2 minutes.
+  local attempt
+  for attempt in $(seq 1 24); do
+    if with_env 2 "AWS_ACCESS_KEY_ID=$(setting MINIO_ROOT_USER)" "AWS_SECRET_ACCESS_KEY=$(setting MINIO_ROOT_PASSWORD)" \
+      --network dmp-demo_default -v "$work:/data" "$AWS_CLI_IMAGE" \
+      s3 sync s3://firmware-artifacts /data --endpoint-url http://minio:9000 --only-show-errors; then
+      break
+    fi
+    if ((attempt == 24)); then return 1; fi
+    sleep 5
+  done
   local gcs_env=("AWS_ACCESS_KEY_ID=$(setting S3_ACCESS_KEY_ID)" "AWS_SECRET_ACCESS_KEY=$(setting S3_SECRET_ACCESS_KEY)"
     AWS_REQUEST_CHECKSUM_CALCULATION=when_required AWS_RESPONSE_CHECKSUM_VALIDATION=when_required)
   with_env 4 "${gcs_env[@]}" -v "$work:/data" "$AWS_CLI_IMAGE" \
